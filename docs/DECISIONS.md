@@ -1,0 +1,103 @@
+# Decisions, evidence and open questions
+
+Companion to `docs/PROTOCOL.md`. Part 1 records what we decided and why. Part 2 lists what was **not** investigated,
+so nobody mistakes a gap for a finding.
+
+## Part 1: Decisions
+
+### Goal and scope
+* Goal: pair a standard DualSense to *this* Linux PC the way a PS5 does (over USB), then close the feature gap
+  between a PS5 and Linux. DualSense Edge is out of scope.
+* **Prior art exists and covers a lot.** ds5bridge, vds-mango/vds, mdrv-ds, LinuxAudio4Dualsense5, SAxense and
+  sendement/dualsense-haptics already do Bluetooth audio, haptics and virtual-USB bridging. We did not invent that;
+  we reimplemented and verified the protocol ourselves and added: PS5-style USB pairing, a no-root approach, idle power
+  saving, cable preference, a closed-loop speech test, and a GUI. (Our first summary overstated what was unique.)
+
+### Architecture
+| Decision | Why | Trade-off |
+|---|---|---|
+| Write reports through **hidraw next to the stock kernel driver**; no virtual device, no root service, no `bluetoothd --noplugin=input` | Works on a stock Ubuntu kernel, easy to undo, nothing privileged to maintain | Games that check "is this controller on USB?" (Sony's pad library, Proton audio linking) are **not** served. A virtual-USB bridge (ds5bridge) is the only fix for those. We chose not to install one. |
+| Expose audio as **PipeWire null sinks** ("DualSense (Bluetooth)" and "...haptics 4ch") captured by `ds_stream.py` | Any app can pick them; same names on cable and Bluetooth | Names say "Bluetooth" even on USB (kept for compatibility); a sink that outlives the pad silently swallows audio |
+| **4-channel sink with the wired pad's channel layout** (ch1/2 speaker, ch3/4 haptics) | Lets apps drive the haptic motors directly, like USB audio | Only helps apps that let you choose the output device |
+| Haptics **derived from the audio** (250 Hz low-pass, gain 3, max 25) when ch3/4 are silent | Gives every app some haptics | Derived haptics are an approximation, not what a game authors |
+| Direct haptics capped at amplitude 50; derived at 25 | Strong haptics made the built-in speaker sound muffled (found by ear) | Weaker vibration; user-tunable in the GUI |
+| Reports paced at **21.333 ms** with buffer depth **128**; audio time-compressed 1024->960 | Only setting without gaps (see protocol) | A pitch/tempo change of about 6.7 % in live streaming mode is possible (not audibly assessed) |
+| Mic default **`chat` mode, volume 160**, keepalive every 2 s | Best of noisy options; the keepalive was the one real fix | Mic is ~30-45 % word error on base.en vs ~1 % for the laptop mic; no setting beat noise |
+| **Mute button toggles only the mute LED** (state file), not the mic stream | Enabling the mic stream causes phantom stick/button input on stock kernels | The button does not actually mute anything; nothing records unless a tool asks |
+| **Prefer the USB cable** when attached (drop BT, re-probe the HID interface) | The user prefers USB when plugged in but wants pairing kept for unplugged use | Needs one extra udev rule; unplugging powers the pad off |
+| Optional **auto-pair over USB** (`auto_pair_usb`, off by default; GUI Power page): `ds_power` runs `pair.py --install` once per plug-in when the pad's host differs from this adapter | Same as a PS5; off by default because it rewrites the pairing and restarts bluetoothd | Passwordless through a narrow root helper (`/usr/local/libexec/dualsense-pair-helper`, polkit action `local.dualsense.pair`, `allow_active=yes`, i.e. local logged-in sessions only; it only writes a DualSense-shaped pairing file for one adapter/pad and restarts bluetoothd, but any program running as you can call it and so overwrite the pad's pairing key). The refusal path was tested without a prompt; **pairing itself never tested end to end** (no cable attached) |
+| Idle saver: lightbar/LEDs off at 60 s, power off at 600 s (configurable) | Battery saving the PS5 also does | Only commands and streaming count as activity; changing app settings alone does not |
+| **Do not use `led-brightness`** | Verified by eye: no effect | Control removed from the GUI |
+| Everything that changes the device is **dry-run by default** (`--send`, `--apply`, `--run`) | The user asked to be asked before sound, vibration, recording and system changes | One more flag to type |
+| Installed **in place** by `install.sh` (units point at this folder) | Fewer moving parts than copying | Moving the folder breaks the services until the installer is re-run |
+| GUI in **GTK4/libadwaita + a hand-written StatusNotifierItem tray** | Native on GNOME 50; KDE shows the tray natively | Tray menu is a minimal dbusmenu; KDE untested |
+
+### Verified by the user (by feel/ear/eye)
+USB pairing and reconnect after power-off; adaptive triggers (all three effects); USB speaker/headphone/headset mic;
+USB haptics; BT haptics (including audio-synced); BT speaker and headphone playback; the tray icon and menu;
+connect/disconnect notifications; lightbar colour; player LEDs; the 4-channel output on both transports; the
+cable-prefer switch and the unplug/PS reconnect round trip; the GUI test tone.
+
+### Mistakes made, and what changed
+* A sandbox `install.sh --uninstall --apply` (with scratch XDG paths) still ran `systemctl --user disable --now` on
+  the **real** services. Re-enabled; the installer now only touches services when the manager's UnitPath contains
+  the target folder.
+* Idle power-off fired while the user was working in the GUI, and the idle dimming made GUI changes invisible.
+  GUI commands, streaming and recording now count as activity and restoring uses the saved colour.
+* Several "worse audio" results were test artefacts (speaker volume 120, a headset left plugged in, the idle
+  power-off). Check those first when a sound test is silent.
+* An early "best mic setting" (19 % WER) did not reproduce (65 %). Conclusions from 3-sentence runs were retracted.
+
+## Part 2: Not fully investigated
+
+**Auto-pair over USB (tested on a second machine, Bazzite, 2026-12-11)**
+* Verified: USB pairing of two pads to a different PC, installed through the root helper with `sudo ... pair.py --install`, both then connected over Bluetooth after unplugging and pressing PS.
+* **Gap:** a pad that already reports this adapter as its host is skipped ("already paired"), but the pad never reveals its key, so a stale key or stale BlueZ bond is not detected. One pad failed to connect for this reason and worked after `pair.py --install --force`. **Fixed afterwards:** `pair.py` (and so auto-pair) now treats a pad as already paired only if its host matches, BlueZ still has the bond, and a marker in `~/.local/state/dualsense-improv/paired.json` shows this tool made the pairing; otherwise it re-keys. Cost: a pad paired by other means is re-keyed once. The marker logic was unit-checked, but the full flow was not re-run on a pad (none was on USB).
+* The passwordless polkit path was **not verified**: it needs a local session, and the test was done as root. On immutable systems (read-only `/usr`) `install.sh --system` falls back to a polkit rule in `/etc/polkit-1/rules.d`; that path was not run through the installer either. The rule is limited to the installing user and a local session.
+* The `ds_power` service was not installed on that machine, so the automatic trigger itself was not exercised, only `pair.py` and the helper.
+
+**Hardware and platform coverage**
+* One controller, one firmware (`0x110002a`), one Bluetooth adapter, Ubuntu 26.04 / kernel 7.0.0-44 / GNOME 50.
+  Layout bytes may differ on other firmware or on the DualSense Edge.
+* KDE, other distributions, other Bluetooth adapters, and more than one controller at once: untested.
+* The report-type nibble used for the kernel patch (1 = state, 2 = mic) comes from one pad; other firmware is unchecked.
+
+**Protocol**
+* Meaning of many header bytes in `0x32`/`0x36`/`0x39` (`[2]=91`, `[3]=06/07`, `[4]=7E/FE`, `[10]=D2`, `[11]=40`, ...).
+  They are copied from community sources and tested only by "it plays".
+* Why the mic stream dies without a ~2 s keepalive, and whether a longer interval would work.
+* Why 21.333 ms pacing is needed and what the buffer-depth bytes really control.
+* What `led-brightness` does (nothing visible here), the mic modes' internal DSP, and the real unit of `volume`.
+* Why a first BT headphone send once came out silent, and why reconnecting after `bluetoothctl disconnect` once took
+  two PS presses.
+* Why the `0x09` read-back showed host `00:00:00:00:00:00` after pairing.
+* Report `0x08` (pair/unpair) was deliberately never sent.
+* A stick resting at exactly `0xD4` would be misread as a mic frame by our filter (rare, unhandled).
+
+**Audio quality**
+* The mic's high word-error rate is attributed to the controller's own processing but not proven (no hardware or
+  firmware analysis). All STT numbers come from small samples (3-6 sentences), one STT model (`base.en`, with
+  `small.en` tried once), a laptop speaker as the sound source and a room that was not controlled. Treat them as
+  directional.
+* The speaker path scored 11-24 % word error in separate runs; the spread was never explained.
+* Medium-strength haptics over USB caused slight speech cutouts that a larger buffer did not remove; cause unknown.
+* USB haptic strength was set by feel and mirrors the Bluetooth scaling; not tuned per game.
+* The ~6.7 % time compression in live Bluetooth streaming was never listened to critically for pitch or tempo.
+
+**Integration**
+* **Steam** (Steam Input overwriting output reports over Bluetooth) is untested: Steam is not installed here.
+* No real game, Proton title or native-controller app was tested against the outputs or against the "wired disguise"
+  question. ds5bridge was **not** tried (it needs a root service and `vhci_hcd`).
+* The kernel patch was compiled against 7.0.0-44 headers but **never loaded**; Secure Boot may block an unsigned module.
+* Nothing was sent upstream (kernel, BlueZ, dualsensectl, Steam).
+* No Linux tool for firmware updates exists; none was written.
+
+**Power and GUI**
+* **Power savings were never measured.** The pad reports only 10 % battery steps and no voltage/current, and it
+  charged during most tests. All "saves power" claims are reasoning, not data.
+* GUI items not observed: the autostart switch creating its file (the entry itself validates), the low-battery
+  notification, whether the "connected" notification appeared on reconnect, KDE behaviour, narrow-window layout.
+* The tray has no real context actions beyond Open/Quit; left-click behaviour differs between shells.
+
+**Privacy and cleanup**
+* Voice/room recordings made for the speech tests were deleted at wrap-up; the Piper/Whisper models and venv remain.

@@ -1,0 +1,699 @@
+#!/usr/bin/env python3
+"""DualSense Control: GTK4/libadwaita front-end for the tools in this folder.
+
+Status, audio routing, haptics/audio streaming settings, lightbar/LEDs/triggers, power saving and service
+control. Runs in the background with a tray icon (StatusNotifierItem: KDE natively, GNOME via the
+AppIndicator extension) and raises notifications for connect/disconnect and low battery.
+
+  python3 ds_gui.py            open the window
+  python3 ds_gui.py --hidden   start in the tray (used by autostart)
+  python3 ds_gui.py --shots DIR  render each page to DIR/<page>.png and exit (testing)
+"""
+import glob, json, os, subprocess, sys, threading, time
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP_ID = "local.dualsense.Control"
+CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "dualsense-improv")
+CONF = os.path.join(CONF_DIR, "config.json")
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+DEFAULTS = {"dim_after": 60, "off_after": 600, "haptics_max": 25, "haptics_gain": 3.0, "direct_max": 50,
+            "amp": 0.9, "headphone": False, "prefer_usb": True, "auto_pair_usb": False}
+EFFECTS = [
+    ("Off", "off", []),
+    ("Resistance", "feedback", [("Start position", 0, 9, 5), ("Strength", 0, 8, 5)]),
+    ("Weapon click", "weapon", [("Start", 2, 7, 3), ("Stop", 3, 8, 6), ("Strength", 0, 8, 6)]),
+    ("Vibration", "vibration", [("Position", 0, 9, 5), ("Amplitude", 0, 8, 5), ("Frequency (Hz)", 1, 255, 30)]),
+]
+
+
+# ------------------------------------------------------------------ helpers
+def load_conf():
+    c = dict(DEFAULTS)
+    try:
+        c.update(json.load(open(CONF)))
+    except (OSError, ValueError):
+        pass
+    return c
+
+
+def save_conf(c):
+    os.makedirs(CONF_DIR, exist_ok=True)
+    with open(CONF, "w") as f:
+        json.dump(c, f, indent=1)
+
+
+def run_bg(*cmd, then=None):
+    def work():
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if cmd[0] == "dualsensectl":                     # using the controller counts as activity for ds_power
+            try:
+                p = os.path.join(RUNTIME, "ds-busy")
+                open(p, "a").close()
+                os.utime(p)
+            except OSError:
+                pass
+        if os.environ.get("DS_GUI_DEBUG"):
+            print("CMD", " ".join(cmd), "-> rc", r.returncode, r.stderr.strip()[-80:], flush=True)
+        if then:
+            GLib.idle_add(then, r)
+    threading.Thread(target=work, daemon=True).start()
+
+
+def ctl(*args, then=None):
+    run_bg("dualsensectl", *args, then=then)
+
+
+def find_bt_hidraw():
+    for p in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        try:
+            if "HID_ID=0005:0000054C:00000CE6" in open(p + "/device/uevent").read():
+                return "/dev/" + os.path.basename(p)
+        except OSError:
+            pass
+
+
+def find_usb_hidraw():
+    for p in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        try:
+            if "HID_ID=0003:0000054C:00000CE6" in open(p + "/device/uevent").read():
+                return "/dev/" + os.path.basename(p)
+        except OSError:
+            pass
+
+
+def read_state():
+    """Cheap snapshot of the controller and services (runs in a worker thread)."""
+    bt, usb = find_bt_hidraw() is not None, find_usb_hidraw() is not None
+    st = {"connected": bt or usb, "bt": bt, "usb": usb, "battery": None, "charging": None,
+          "power": False, "stream": False, "muted": False}
+    for d in glob.glob("/sys/class/power_supply/ps-controller-battery-*"):
+        try:
+            st["battery"] = int(open(d + "/capacity").read())
+            st["charging"] = open(d + "/status").read().strip()
+        except (OSError, ValueError):
+            pass
+    for key, unit in (("power", "ds-power"), ("stream", "ds-stream")):
+        st[key] = subprocess.run(["systemctl", "--user", "is-active", unit + ".service"],
+                                 capture_output=True, text=True).stdout.strip() == "active"
+    try:
+        st["muted"] = open(os.path.join(RUNTIME, "ds-muted")).read().strip() == "1"
+    except OSError:
+        pass
+    return st
+
+
+def firmware():
+    r = subprocess.run(["dualsensectl", "info"], capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        if line.startswith("Firmware"):
+            return line.split(":", 1)[1].strip()
+    return "unknown"
+
+
+# ------------------------------------------------------------------ tray (StatusNotifierItem)
+SNI_XML = """<node><interface name="org.kde.StatusNotifierItem">
+<property name="Category" type="s" access="read"/><property name="Id" type="s" access="read"/>
+<property name="Title" type="s" access="read"/><property name="Status" type="s" access="read"/>
+<property name="IconName" type="s" access="read"/><property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
+<property name="Menu" type="o" access="read"/><property name="ItemIsMenu" type="b" access="read"/>
+<method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+<method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+<method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+<method name="Scroll"><arg type="i" direction="in"/><arg type="s" direction="in"/></method>
+<signal name="NewIcon"/><signal name="NewToolTip"/><signal name="NewStatus"><arg type="s"/></signal>
+</interface></node>"""
+
+
+MENU_XML = """<node><interface name="com.canonical.dbusmenu">
+<method name="GetLayout"><arg type="i" name="parentId" direction="in"/><arg type="i" name="recursionDepth" direction="in"/>
+<arg type="as" name="propertyNames" direction="in"/><arg type="u" name="revision" direction="out"/>
+<arg type="(ia{sv}av)" name="layout" direction="out"/></method>
+<method name="GetGroupProperties"><arg type="ai" name="ids" direction="in"/><arg type="as" name="propertyNames" direction="in"/>
+<arg type="a(ia{sv})" name="properties" direction="out"/></method>
+<method name="Event"><arg type="i" name="id" direction="in"/><arg type="s" name="eventId" direction="in"/>
+<arg type="v" name="data" direction="in"/><arg type="u" name="timestamp" direction="in"/></method>
+<method name="AboutToShow"><arg type="i" name="id" direction="in"/><arg type="b" name="needUpdate" direction="out"/></method>
+<property name="Version" type="u" access="read"/><property name="TextDirection" type="s" access="read"/>
+<property name="Status" type="s" access="read"/>
+<signal name="LayoutUpdated"><arg type="u" name="revision"/><arg type="i" name="parent"/></signal>
+</interface></node>"""
+
+
+class Tray:
+    def __init__(self, on_activate, on_quit=None):
+        self.on_activate, self.on_quit, self.ok = on_activate, on_quit, False
+        self.revision = 1
+        self.icon, self.tip, self.status = "input-gaming-symbolic", "DualSense", "Passive"
+        try:
+            self.conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            info = Gio.DBusNodeInfo.new_for_xml(SNI_XML)
+            self.conn.register_object("/StatusNotifierItem", info.interfaces[0], self._call, self._get, None)
+            minfo = Gio.DBusNodeInfo.new_for_xml(MENU_XML)
+            self.conn.register_object("/MenuBar", minfo.interfaces[0], self._menu_call, self._menu_get, None)
+            self.name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
+            Gio.bus_own_name_on_connection(self.conn, self.name, Gio.BusNameOwnerFlags.NONE, None, None)
+            self.conn.call("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
+                           "RegisterStatusNotifierItem", GLib.Variant("(s)", (self.name,)), None,
+                           Gio.DBusCallFlags.NONE, 2000, None, self._registered)
+        except GLib.Error as e:
+            print("tray unavailable:", e.message)
+
+    def _registered(self, conn, res):
+        try:
+            conn.call_finish(res)
+            self.ok = True
+        except GLib.Error as e:
+            print("no tray watcher:", e.message)
+
+    def _call(self, conn, sender, path, iface, method, params, inv):
+        if method in ("Activate", "SecondaryActivate", "ContextMenu"):
+            GLib.idle_add(self.on_activate)
+        inv.return_value(None)
+
+    def _get(self, conn, sender, path, iface, prop):
+        return {"Category": GLib.Variant("s", "Hardware"), "Id": GLib.Variant("s", "dualsense-control"),
+                "Title": GLib.Variant("s", "DualSense"), "Status": GLib.Variant("s", self.status),
+                "IconName": GLib.Variant("s", self.icon), "Menu": GLib.Variant("o", "/MenuBar"), "IconThemePath": GLib.Variant("s", ""),
+                "ItemIsMenu": GLib.Variant("b", False),
+                "ToolTip": GLib.Variant("(sa(iiay)ss)", ("", [], "DualSense", self.tip))}.get(prop)
+
+    def _items(self):
+        def item(i, label, enabled=True, sep=False):
+            props = {"type": GLib.Variant("s", "separator")} if sep else {
+                "label": GLib.Variant("s", label), "enabled": GLib.Variant("b", enabled)}
+            return GLib.Variant("(ia{sv}av)", (i, props, []))
+        return [item(1, "Open DualSense Control"), item(2, self.tip, enabled=False), item(3, "", sep=True),
+                item(4, "Quit")]
+
+    def _menu_call(self, conn, sender, path, iface, method, params, inv):
+        if method == "GetLayout":
+            root = (0, {"children-display": GLib.Variant("s", "submenu")}, self._items())
+            inv.return_value(GLib.Variant("(u(ia{sv}av))", (self.revision, root)))
+        elif method == "GetGroupProperties":
+            inv.return_value(GLib.Variant("(a(ia{sv}))", ([],)))
+        elif method == "AboutToShow":
+            inv.return_value(GLib.Variant("(b)", (True,)))
+        elif method == "Event":
+            ident, event = params.unpack()[0], params.unpack()[1]
+            if event == "clicked":
+                GLib.idle_add(self.on_activate if ident == 1 else (self.on_quit or (lambda: None)))
+            inv.return_value(None)
+        else:
+            inv.return_value(None)
+
+    def _menu_get(self, conn, sender, path, iface, prop):
+        return {"Version": GLib.Variant("u", 3), "TextDirection": GLib.Variant("s", "ltr"),
+                "Status": GLib.Variant("s", "normal")}.get(prop)
+
+    def update(self, icon, tip, status):
+        changed = (icon, tip, status) != (self.icon, self.tip, self.status)
+        self.icon, self.tip, self.status = icon, tip, status
+        if changed and self.ok:
+            self.revision += 1
+            self.conn.emit_signal(None, "/MenuBar", "com.canonical.dbusmenu", "LayoutUpdated",
+                                  GLib.Variant("(ui)", (self.revision, 0)))
+        if changed and self.ok:
+            for sig in ("NewIcon", "NewToolTip"):
+                self.conn.emit_signal(None, "/StatusNotifierItem", "org.kde.StatusNotifierItem", sig, None)
+            self.conn.emit_signal(None, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "NewStatus",
+                                  GLib.Variant("(s)", (status,)))
+
+
+# ------------------------------------------------------------------ window
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="DualSense Control", default_width=640, default_height=760)
+        self.app, self.conf, self._busy = app, load_conf(), False
+        self.toasts = Adw.ToastOverlay()
+        stack = Adw.ViewStack()
+        self.pages = {}
+        for name, title, icon, build in (("status", "Status", "input-gaming-symbolic", self.page_status),
+                                         ("audio", "Audio", "audio-speakers-symbolic", self.page_audio),
+                                         ("controls", "Controls", "preferences-other-symbolic", self.page_controls),
+                                         ("power", "Power", "battery-symbolic", self.page_power)):
+            page = build()
+            stack.add_titled_with_icon(page, name, title, icon)
+            self.pages[name] = page
+        self.stack = stack
+        switcher = Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE)
+        header = Adw.HeaderBar(title_widget=switcher)
+        menu = Gio.Menu()
+        menu.append("Quit", "app.quit")
+        header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu))
+        bar = Adw.ViewSwitcherBar(stack=stack)
+        self.bar = bar
+        view = Adw.ToolbarView(content=stack)
+        view.add_top_bar(header)
+        view.add_bottom_bar(bar)
+        self.toasts.set_child(view)
+        self.set_content(self.toasts)
+        cond = Adw.BreakpointCondition.parse("max-width: 520sp")
+        bp = Adw.Breakpoint.new(cond)
+        bp.add_setter(bar, "reveal", True)
+        bp.add_setter(switcher, "visible", False)
+        self.add_breakpoint(bp)
+        self.connect("close-request", self.on_close)
+
+    def toast(self, text):
+        self.toasts.add_toast(Adw.Toast(title=text, timeout=2))
+
+    def on_close(self, *_):
+        if self.app.tray.ok:
+            self.set_visible(False)
+            return True
+        self.app.quit()                                    # no tray to come back from
+        return False
+
+    # ---- status
+    def page_status(self):
+        p = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(title="Controller")
+        self.r_conn = Adw.ActionRow(title="Connection", subtitle="Checking…")
+        self.r_batt = Adw.ActionRow(title="Battery")
+        self.bar_batt = Gtk.LevelBar(min_value=0, max_value=100, value=0, valign=Gtk.Align.CENTER, width_request=140)
+        self.r_batt.add_suffix(self.bar_batt)
+        self.r_fw = Adw.ActionRow(title="Firmware", subtitle="–")
+        self.r_mute = Adw.ActionRow(title="Mic mute (mute button)", subtitle="–")
+        for r in (self.r_conn, self.r_batt, self.r_fw, self.r_mute):
+            g.add(r)
+        p.add(g)
+        g2 = Adw.PreferencesGroup(title="Background services")
+        self.s_power = Adw.ActionRow(title="Power saving", subtitle="ds-power.service")
+        self.s_stream = Adw.ActionRow(title="Audio streaming", subtitle="ds-stream.service")
+        g2.add(self.s_power)
+        g2.add(self.s_stream)
+        p.add(g2)
+        g3 = Adw.PreferencesGroup()
+        off = Gtk.Button(label="Power off controller", css_classes=["destructive-action"], halign=Gtk.Align.START, margin_top=12)
+        off.connect("clicked", lambda *_: ctl("power-off", then=lambda r: self.toast("Power-off sent")))
+        g3.add(off)
+        p.add(g3)
+        return p
+
+    # ---- audio
+    def page_audio(self):
+        p = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(title="Output on the controller")
+        self.route = Adw.ComboRow(title="Route", subtitle="A plugged-in headset mutes the internal speaker",
+                                  model=Gtk.StringList.new(["Internal speaker", "Headphone jack"]))
+        self.route.set_selected(1 if self.conf["headphone"] else 0)
+        self.route.connect("notify::selected", self.on_route)
+        g.add(self.route)
+        vol = Adw.ActionRow(title="Volume", subtitle="Controller speaker is quiet; 200 is a good start")
+        self.vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 255, 5)
+        self.vol.set_value(200)
+        self.vol.set_hexpand(True)
+        self.vol.set_size_request(220, -1)
+        self.vol.set_valign(Gtk.Align.CENTER)
+        self._vol_timer = None
+        self.vol.connect("value-changed", self.on_volume)
+        vol.add_suffix(self.vol)
+        g.add(vol)
+        test = Gtk.Button(label="Play test tone", valign=Gtk.Align.CENTER)
+        test.connect("clicked", self.on_test_tone)
+        row = Adw.ActionRow(title="Test", subtitle="Plays a 1 second tone to the DualSense output (Bluetooth or USB)")
+        row.add_suffix(test)
+        g.add(row)
+        p.add(g)
+
+        g2 = Adw.PreferencesGroup(title="Use it from apps",
+                                  description="Pick “DualSense (Bluetooth)” (speaker + derived haptics) or "
+                                              "“DualSense (Bluetooth) haptics 4ch” (channels 3/4 drive the "
+                                              "haptic motors directly) as the output device.")
+        sound = Gtk.Button(label="Open sound settings", valign=Gtk.Align.CENTER)
+        sound.connect("clicked", self.open_sound_settings)
+        r = Adw.ActionRow(title="Sound settings")
+        r.add_suffix(sound)
+        g2.add(r)
+        p.add(g2)
+
+        g3 = Adw.PreferencesGroup(title="Streaming levels", description="Applied by restarting the streaming service.")
+        self.spin = {}
+        for key, title, lo, hi, step, digits in (("amp", "Speaker gain (above 1 may distort)", 0.1, 2.0, 0.05, 2),
+                                                 ("haptics_max", "Derived haptics strength", 1, 127, 1, 0),
+                                                 ("haptics_gain", "Derived haptics gain", 0.5, 12, 0.5, 1),
+                                                 ("direct_max", "Direct haptics strength (ch 3/4)", 1, 127, 1, 0)):
+            row = Adw.SpinRow(title=title, digits=digits,
+                              adjustment=Gtk.Adjustment(value=self.conf[key], lower=lo, upper=hi, step_increment=step))
+            self.spin[key] = row
+            g3.add(row)
+        apply = Gtk.Button(label="Apply", css_classes=["suggested-action"], halign=Gtk.Align.START, margin_top=12)
+        apply.connect("clicked", self.on_apply_stream)
+        g3.add(apply)
+        p.add(g3)
+        return p
+
+    def on_route(self, row, _):
+        if self._busy:
+            return
+        hp = row.get_selected() == 1
+        self.conf["headphone"] = hp
+        save_conf(self.conf)
+        ctl("speaker", "headphone" if hp else "internal")
+        run_bg("systemctl", "--user", "restart", "ds-stream.service",
+               then=lambda r: self.toast("Routed to " + ("headphones" if hp else "speaker")))
+
+    def on_volume(self, scale):
+        if self._vol_timer:
+            GLib.source_remove(self._vol_timer)
+        self._vol_timer = GLib.timeout_add(300, self._send_volume, int(scale.get_value()))
+
+    def _send_volume(self, v):
+        self._vol_timer = None
+        ctl("volume", str(v))
+        return False
+
+    def on_test_tone(self, *_):
+        """Play a 1 s tone to the virtual output, so it exercises the same path apps use (Bluetooth or USB)."""
+        import wave, struct, math
+        path = os.path.join(RUNTIME, "ds-test-tone.wav")
+        with wave.open(path, "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(48000)
+            w.writeframes(b"".join(struct.pack("<hh", *(int(9000 * math.sin(2 * math.pi * 440 * i / 48000)),) * 2)
+                                   for i in range(48000)))
+        run_bg("pw-cat", "--playback", "--target", "dualsense_bt", path,
+               then=lambda r: self.toast("Tone played" if r.returncode == 0 else
+                                         "Test failed (is the streaming service running?)"))
+
+    def open_sound_settings(self, *_):
+        de = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+        cmd = ["systemsettings", "kcm_pulseaudio"] if "kde" in de else ["gnome-control-center", "sound"]
+        try:
+            subprocess.Popen(cmd)
+        except OSError:
+            self.toast("Could not open sound settings")
+
+    def on_apply_stream(self, *_):
+        for k, row in self.spin.items():
+            self.conf[k] = row.get_value() if k in ("amp", "haptics_gain") else int(row.get_value())
+        save_conf(self.conf)
+        run_bg("systemctl", "--user", "restart", "ds-stream.service", then=lambda r: self.toast("Streaming restarted"))
+
+    # ---- controls
+    def page_controls(self):
+        p = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(title="Lightbar and LEDs")
+        self.color = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(), valign=Gtk.Align.CENTER)
+        c = Gdk.RGBA()
+        c.parse("#0050ff")
+        self.color.set_rgba(c)
+        self.color.connect("notify::rgba", lambda *_: self.on_lightbar())
+        r = Adw.ActionRow(title="Lightbar colour")
+        r.add_suffix(self.color)
+        g.add(r)
+        self.light_br = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 255, 5)
+        self.light_br.set_value(255)
+        self.light_br.set_size_request(220, -1)
+        self.light_br.set_valign(Gtk.Align.CENTER)
+        self.light_br.connect("value-changed", lambda *_: self.on_lightbar())
+        r = Adw.ActionRow(title="Lightbar brightness")
+        r.add_suffix(self.light_br)
+        g.add(r)
+        sw = Adw.SwitchRow(title="Lightbar on", active=True)
+        sw.connect("notify::active", self.on_lightbar_switch)
+        g.add(sw)
+        pl = Adw.ComboRow(title="Player LEDs", model=Gtk.StringList.new(["Off", "1", "2", "3", "4", "5", "6", "7"]))
+        pl.connect("notify::selected", lambda r, _: ctl("player-leds", str(r.get_selected()), "instant"))
+        g.add(pl)
+        p.add(g)
+        self.trig = {}
+        for side, title in (("left", "Left trigger (L2)"), ("right", "Right trigger (R2)")):
+            p.add(self.trigger_group(side, title))
+        return p
+
+    def on_lightbar(self):
+        c, b = self.color.get_rgba(), int(self.light_br.get_value())
+        if getattr(self, "_lb_timer", None):
+            GLib.source_remove(self._lb_timer)
+        self._lb_timer = GLib.timeout_add(250, self._send_lightbar, int(c.red * 255), int(c.green * 255), int(c.blue * 255), b)
+
+    def _send_lightbar(self, r, g, b, br):
+        self._lb_timer = None
+        self.conf["lightbar"] = [r, g, b, br]              # ds_power restores this after idle dimming
+        save_conf(self.conf)
+        ctl("lightbar", str(r), str(g), str(b), str(br))
+        return False
+
+    def on_lightbar_switch(self, sw, _):
+        if sw.get_active():
+            c = self.color.get_rgba()
+            ctl("lightbar", str(int(c.red * 255)), str(int(c.green * 255)), str(int(c.blue * 255)),
+                str(int(self.light_br.get_value())))
+        else:
+            ctl("lightbar", "off")
+
+    def trigger_group(self, side, title):
+        g = Adw.PreferencesGroup(title=title)
+        combo = Adw.ComboRow(title="Effect", model=Gtk.StringList.new([e[0] for e in EFFECTS]))
+        g.add(combo)
+        rows = []
+        for _ in range(3):
+            row = Adw.SpinRow(adjustment=Gtk.Adjustment(value=0, lower=0, upper=255, step_increment=1))
+            g.add(row)
+            rows.append(row)
+        self.trig[side] = (combo, rows)
+
+        def refresh(*_):
+            _, _, params = EFFECTS[combo.get_selected()]
+            for i, row in enumerate(rows):
+                row.set_visible(i < len(params))
+                if i < len(params):
+                    t, lo, hi, dflt = params[i]
+                    row.set_title(t)
+                    row.set_adjustment(Gtk.Adjustment(value=dflt, lower=lo, upper=hi, step_increment=1))
+        combo.connect("notify::selected", refresh)
+        refresh()
+        b = Gtk.Button(label="Apply", css_classes=["suggested-action"], halign=Gtk.Align.START, margin_top=12)
+        b.connect("clicked", lambda *_: self.on_trigger(side))
+        g.add(b)
+        return g
+
+    def on_trigger(self, side):
+        combo, rows = self.trig[side]
+        _, name, params = EFFECTS[combo.get_selected()]
+        args = ["trigger", side, name] + [str(int(r.get_value())) for r in rows[:len(params)]]
+        ctl(*args, then=lambda r: self.toast("Trigger set" if r.returncode == 0 else "Failed: " + r.stderr[-60:]))
+
+    # ---- power
+    def page_power(self):
+        p = Adw.PreferencesPage()
+        g = Adw.PreferencesGroup(title="Idle power saving",
+                                 description="Streaming, recording and any button, stick or trigger input count as activity.")
+        self.dim = Adw.SpinRow(title="Turn off lightbar and LEDs after (seconds)", adjustment=Gtk.Adjustment(
+            value=self.conf["dim_after"], lower=10, upper=3600, step_increment=10))
+        self.off = Adw.SpinRow(title="Power off controller after (seconds, 0 = never)", adjustment=Gtk.Adjustment(
+            value=self.conf["off_after"], lower=0, upper=7200, step_increment=60))
+        self.sw_usb = Adw.SwitchRow(title="Prefer the USB cable when attached",
+                                    subtitle="Drops Bluetooth while the cable is plugged in; pairing is kept for unplugged use")
+        self.sw_usb.set_active(bool(self.conf.get("prefer_usb", True)))
+        self.sw_usb.connect("notify::active", self.on_prefer_usb)
+        g.add(self.sw_usb)
+        self.sw_pair = Adw.SwitchRow(title="Pair automatically over USB",
+                                     subtitle="Plug in a controller that is not paired to this PC and it gets paired, like on a PS5 (asks for your password once per plug-in)")
+        self.sw_pair.set_active(bool(self.conf.get("auto_pair_usb", False)))
+        self.sw_pair.connect("notify::active", self.on_auto_pair)
+        g.add(self.sw_pair)
+        g.add(self.dim)
+        g.add(self.off)
+        b = Gtk.Button(label="Apply", css_classes=["suggested-action"], halign=Gtk.Align.START, margin_top=12)
+        b.connect("clicked", self.on_apply_power)
+        g.add(b)
+        p.add(g)
+        g2 = Adw.PreferencesGroup(title="Services")
+        self.sw_power = Adw.SwitchRow(title="Power saving and mute button", subtitle="ds-power.service")
+        self.sw_stream = Adw.SwitchRow(title="Always-on audio streaming", subtitle="ds-stream.service")
+        self.sw_auto = Adw.SwitchRow(title="Start this app in the tray at login")
+        self.sw_auto.set_active(os.path.exists(self.autostart_path()))
+        self.sw_power.connect("notify::active", lambda s, _: self.on_service("ds-power", s))
+        self.sw_stream.connect("notify::active", lambda s, _: self.on_service("ds-stream", s))
+        self.sw_auto.connect("notify::active", self.on_autostart)
+        for r in (self.sw_power, self.sw_stream, self.sw_auto):
+            g2.add(r)
+        p.add(g2)
+        return p
+
+    def on_prefer_usb(self, row, _):
+        self.conf["prefer_usb"] = row.get_active()
+        save_conf(self.conf)
+        run_bg("systemctl", "--user", "restart", "ds-power.service",
+               then=lambda r: self.toast("USB preferred" if row.get_active() else "Bluetooth and USB left as they are"))
+
+    def on_auto_pair(self, row, _):
+        self.conf["auto_pair_usb"] = row.get_active()
+        save_conf(self.conf)
+        run_bg("systemctl", "--user", "restart", "ds-power.service",
+               then=lambda r: self.toast("Auto-pairing on" if row.get_active() else "Auto-pairing off"))
+
+    def on_apply_power(self, *_):
+        self.conf["dim_after"], self.conf["off_after"] = int(self.dim.get_value()), int(self.off.get_value())
+        save_conf(self.conf)
+        run_bg("systemctl", "--user", "restart", "ds-power.service", then=lambda r: self.toast("Power settings applied"))
+
+    def on_service(self, unit, row):
+        if self._busy:
+            return
+        run_bg("systemctl", "--user", "enable" if row.get_active() else "disable", "--now", unit + ".service",
+               then=lambda r: self.toast(f"{unit} {'enabled' if row.get_active() else 'disabled'}"))
+
+    @staticmethod
+    def autostart_path():
+        return os.path.expanduser("~/.config/autostart/dualsense-control.desktop")
+
+    def on_autostart(self, row, _):
+        if self._busy:
+            return
+        path = self.autostart_path()
+        if row.get_active():
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").write(desktop_entry(hidden=True))
+        elif os.path.exists(path):
+            os.remove(path)
+
+    # ---- state refresh (called from the main loop with a state dict)
+    def apply_state(self, st, fw):
+        self._busy = True
+        if st["usb"]:
+            self.r_conn.set_subtitle("USB cable" + (" (Bluetooth also connected)" if st["bt"] else ""))
+        elif st["bt"]:
+            self.r_conn.set_subtitle("Bluetooth")
+        else:
+            self.r_conn.set_subtitle("Not connected - press the PS button")
+        if st["battery"] is None:
+            self.r_batt.set_subtitle("–")
+        else:
+            self.r_batt.set_subtitle(f"{st['battery']}%  ({st['charging']})")
+            self.bar_batt.set_value(st["battery"])
+        self.r_fw.set_subtitle(fw or "–")
+        self.r_mute.set_subtitle("Muted (LED on)" if st["muted"] else "Not muted")
+        self.s_power.set_subtitle("Running" if st["power"] else "Stopped")
+        self.s_stream.set_subtitle("Running" if st["stream"] else "Stopped")
+        self.sw_power.set_active(st["power"])
+        self.sw_stream.set_active(st["stream"])
+        self._busy = False
+
+
+def desktop_entry(hidden=False):
+    return ("[Desktop Entry]\nType=Application\nName=DualSense Control\nComment=DualSense controller settings\n"
+            f"Exec=python3 {os.path.join(HERE, 'ds_gui.py')}{' --hidden' if hidden else ''}\n"
+            "Icon=input-gaming-symbolic\nCategories=Settings;HardwareSettings;GTK;\nTerminal=false\n"
+            f"StartupWMClass={APP_ID}\nX-GNOME-UsesNotifications=true\n")
+
+
+# ------------------------------------------------------------------ application
+class App(Adw.Application):
+    def __init__(self, hidden=False, shots=None):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.hidden, self.shots, self.win = hidden, shots, None
+        self.last, self.fw, self.warned = None, "", False
+        self.tray = None
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        self.hold()                                        # keep running with the window closed
+        quit_a = Gio.SimpleAction.new("quit", None)
+        quit_a.connect("activate", lambda *_: self.quit())
+        self.add_action(quit_a)
+        self.tray = Tray(self.show_window, self.quit)
+        self.install_desktop_file()
+        GLib.timeout_add_seconds(2, self.poll)
+        self.poll()
+
+    def install_desktop_file(self):
+        path = os.path.expanduser(f"~/.local/share/applications/{APP_ID}.desktop")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if not os.path.exists(path) or open(path).read() != desktop_entry():
+                open(path, "w").write(desktop_entry())
+        except OSError:
+            pass
+
+    def do_activate(self):
+        if self.hidden and self.win is None:
+            self.hidden = False                            # first activation of an autostarted tray app
+            self.win = Window(self)
+            return
+        self.show_window()
+        if self.shots:
+            GLib.timeout_add(1500, self.take_shots)
+
+    def show_window(self):
+        if self.win is None:
+            self.win = Window(self)
+        self.win.present()
+
+    def poll(self):
+        def work():
+            st = read_state()
+            fw = self.fw
+            if st["connected"] and not fw:
+                fw = firmware()
+            GLib.idle_add(self.on_state, st, fw)
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def on_state(self, st, fw):
+        self.fw = fw if st["connected"] else ""
+        prev = self.last
+        self.last = st
+        if self.win:
+            self.win.apply_state(st, self.fw)
+        if st["connected"]:
+            b = f"{st['battery']}%" if st["battery"] is not None else "battery unknown"
+            self.tray.update("input-gaming-symbolic", f"DualSense connected, {b}", "Active")
+        else:
+            self.tray.update("input-gaming-symbolic", "DualSense not connected", "Passive")
+        if prev is not None and prev["connected"] != st["connected"]:
+            self.notify("conn", "DualSense connected" if st["connected"] else "DualSense disconnected")
+        if st["connected"] and st["battery"] is not None and st["battery"] <= 15 and st["charging"] == "Discharging":
+            if not self.warned:
+                self.warned = True
+                self.notify("batt", f"DualSense battery low ({st['battery']}%)")
+        elif st["charging"] == "Charging" or not st["connected"]:
+            self.warned = False
+
+    def notify(self, nid, text):
+        n = Gio.Notification.new("DualSense")
+        n.set_body(text)
+        self.send_notification(nid, n)
+
+    def take_shots(self):
+        os.makedirs(self.shots, exist_ok=True)
+        pages = list(self.win.pages)
+
+        def shot(i=0):
+            if i >= len(pages):
+                self.quit()
+                return False
+            self.win.stack.set_visible_child_name(pages[i])
+            GLib.timeout_add(500, lambda: (save_png(self.win, os.path.join(self.shots, pages[i] + ".png")), shot(i + 1), False)[2])
+            return False
+        shot()
+        return False
+
+
+def save_png(win, path):
+    w, h = win.get_width(), win.get_height()
+    paintable = Gtk.WidgetPaintable.new(win)
+    snap = Gtk.Snapshot()
+    paintable.snapshot(snap, w, h)
+    node = snap.to_node()
+    tex = win.get_native().get_renderer().render_texture(node, None)
+    tex.save_to_png(path)
+
+
+def main():
+    argv = sys.argv[1:]
+    shots = argv[argv.index("--shots") + 1] if "--shots" in argv else None
+    app = App(hidden="--hidden" in argv, shots=shots)
+    sys.exit(app.run([sys.argv[0]]))
+
+
+if __name__ == "__main__":
+    main()

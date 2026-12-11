@@ -1,0 +1,186 @@
+# DualSense protocol notes (as verified on this setup)
+
+**Scope and trust.** Everything here was checked on **one standard DualSense** (054c:0ce6, firmware `0x110002a`,
+one Bluetooth MAC) with one Bluetooth adapter, Ubuntu 26.04, kernel 7.0.0-44, BlueZ, PipeWire. The layouts
+started from community sources (DS5Dongle, SAxense and similar projects, plus Sony's kernel driver) and were
+confirmed or corrected by experiment here. Sony publishes none of this. Items marked **(unverified)** were not
+tested; see `docs/DECISIONS.md` for what was *not* investigated.
+
+All multi-byte checksums are CRC32 (zlib, little endian). Bluetooth output reports use the CRC seed byte `0xA2`
+prepended to the data before hashing; input reports use `0xA1`.
+
+---
+
+## 1. Transports at a glance
+
+| | USB cable | Bluetooth |
+|---|---|---|
+| Input | hidraw/evdev via `hid-playstation` (report 0x01, 64 B) | report 0x31, 78 B |
+| Output (LEDs, triggers, rumble) | report 0x02 | report 0x31 (78 B) |
+| Speaker / headphone | USB Audio Class, 4 channels | output report 0x36 / **0x39** (Opus) |
+| HD haptics | USB audio channels 3/4 (PCM) | output report 0x32 / 0x39 (3 kHz, int8) |
+| Microphone | USB audio capture | Opus frames inside input report 0x31 |
+
+Plugging the cable while Bluetooth is connected leaves the pad on Bluetooth: the kernel driver refuses the USB
+HID interface because it is a duplicate (same unique id) of the Bluetooth device. See section 9.
+
+---
+
+## 2. Pairing over USB (PS5 style)
+
+Feature reports on the USB hidraw node (`HID_ID=0003:0000054C:00000CE6`), through `HIDIOCGFEATURE` /
+`HIDIOCSFEATURE`:
+
+| Report | Direction | Size | Content |
+|---|---|---|---|
+| `0x09` | GET | 20 B | `[09][pad MAC, little endian ×6][class 08 25 00][paired host MAC, LE ×6][pad]` |
+| `0x0A` | SET (write only; a read returns EPIPE) | 23 B | `[0A][host (adapter) address LE ×6][16-byte link key]` |
+| `0x08` | SET | | `[1]`: `0x01` pair / `0x02` unpair. **Not used**: over Bluetooth it can disconnect the pad. |
+
+Procedure (`pair.py --apply`): read `0x09` (back up the previous host), generate 16 random bytes as the link key,
+write `0x0A`, and write the same key into BlueZ so both sides agree:
+
+```
+/var/lib/bluetooth/<adapter>/<pad MAC>/info
+[General]  Name=DualSense Wireless Controller, Class=0x002508, SupportedTechnologies=BR/EDR;, Trusted=true ...
+[LinkKey]  Key=<32 hex digits, upper case>, Type=4, PINLength=0
+[DeviceID] Source=2, Vendor=1356, Product=3302, Version=256
+```
+then `systemctl restart bluetooth`. Afterwards a PS-button press connects the pad with no pairing dialog; this
+survived power cycling. After `--apply` the read-back of `0x09` showed an all-zero host address, which did not
+matter in practice (**not investigated**).
+
+The link key is a secret: it is never printed or logged, and the staged copy is deleted after installing.
+
+---
+
+## 3. Bluetooth input report 0x31 (78 bytes)
+
+```
+[0]  0x31
+[1]  low nibble = TYPE: 1 = gamepad state, 2 = microphone audio frame; high nibble = rolling counter
+```
+**State report (type 1):** `[2..5]` LX LY RX RY, `[6..7]` L2 R2, `[8]` counter, `[9]` dpad (low nibble, 8 = neutral)
+and face buttons, `[10]` shoulders/sticks/create/options, `[11]` PS/touchpad/mute (**mute button = bit 2**),
+then motion sensors and touch points; `[74..77]` CRC.
+
+**Microphone frame (type 2):** `[3]` = `0xD4` (the Opus TOC byte), **Opus packet = bytes 3..73 (exactly 71 bytes)**,
+`[74..77]` CRC. Mono, 48 kHz, 10 ms per frame, about 100 frames/s. Rules learned the hard way:
+
+* Identify mic frames by `d[3] == 0xD4` **only**. In state reports byte 3 is the left stick Y, so a stick at 0xD4
+  is a rare false positive (accepted, **not investigated further**).
+* Decode with `libopus` (48 kHz, 1 channel) on exactly 71 bytes; other lengths decode as garbage.
+* Do not use the low 3 bits of byte 2 as a sequence counter, do not "conceal" gaps, and do not require "many
+  distinct bytes": each of these made the audio worse or dropped quiet frames.
+* While the mic is on, the stock kernel driver reports these frames as sticks/buttons (phantom input). See section 8.
+
+---
+
+## 4. Enabling the microphone over Bluetooth
+
+1. `dualsensectl microphone on`, `microphone-volume N` (0-255), `microphone-mode chat|asr|both`.
+2. Send a 142-byte output report `0x32` with `[0]=32 [2]=91 [3]=01 [4]=0b11` (`0b10` = off), CRC at 138..141.
+3. **Re-send step 2 about every 2 seconds.** Without it the stream silently stops (exact zero samples) after
+   roughly 7 to 15 seconds and never resumes. The cause is **not investigated** (a firmware timeout is the
+   obvious guess).
+
+`chat` mode (default here) applies the pad's own noise suppression: it outputs digital silence for noise-like
+sounds but passes speech. `asr` and `both` were not better in repeated tests. Volume 120-220 was indistinguishable.
+The mic is mono (L = R).
+
+---
+
+## 5. Haptics over Bluetooth: output report 0x32 (142 bytes)
+
+```
+[0]=32  [1]=00  [2]=91  [3]=07  [4]=FE  [9]=depth(0x20)  [10]=counter  [11]=92  [12]=40
+[13..76]  32 stereo frames, int8 interleaved L,R, 3000 Hz  (32/3000 s = 10.67 ms)
+[138..141] CRC32 LE over bytes 0..137 with 0xA2 prepended
+```
+Send about 93.75 reports per second. The pad plays them on its two voice-coil actuators. Square waves and bursts feel
+much stronger than sines; frequency (60-200 Hz) barely matters. Strong haptics shake the built-in speaker
+(see section 6).
+
+---
+
+## 6. Speaker and headphone over Bluetooth: output report 0x39 (547 bytes)
+
+```
+[0]=39  [1]=(seq & 0xF)<<4  [2]=91  [3]=06  [4]=7E
+[5..8]  buffer depth (use 128)        [9]=counter (+2 per report)
+[10]=D2 [11]=40   [12..139]  two haptics frames (64 B each, same format as section 5)
+[140]=D3 (speaker)  or  D6 (headphone jack)   [141]=C8 (200 = Opus frame length)
+[142..341] Opus frame A (200 B)       [342..541] Opus frame B (200 B)       [542]=00
+[543..546] CRC32 LE over bytes 0..542 with 0xA2 prepended
+```
+* **Opus settings (libopus via ctypes):** 48 kHz stereo, `OPUS_APPLICATION_RESTRICTED_CELT` (2052), 10 ms frames
+  (`OPUS_SET_EXPERT_FRAME_DURATION` = **`OPUS_FRAMESIZE_10_MS` = 5003**; 5006 is 60 ms and fails), CBR 160 kbit/s
+  = exactly 200 B per frame, complexity 0.
+* **Pacing is critical: one report every 21.333 ms** (matches the 3 kHz haptics rate: 64 frames). 20 ms produced
+  a gap every ~1.4 s. Each report carries 20 ms of audio, so about 1.3 ms is missing per report; the pad tolerates
+  it. DS5Dongle instead resamples 1024 -> 960 samples (time compression); `ds_stream.py` does the same.
+* **Buffer depth byte [5..8]:** 32 = choppy, 48/96 = better, 128 = best.
+* **Route/volume** are set separately: `dualsensectl speaker internal|headphone`, `dualsensectl volume N`. The
+  internal speaker is quiet: use volume ~200. A plugged headset mutes the internal speaker in hardware. The first
+  send after switching route was silent once; a resend worked (**not investigated**).
+* A single-frame variant `0x36` (398 B; speaker header `0x93`/`0x96` at byte 77) also works; layout in
+  `bt_speaker_test.py` (**not verified as thoroughly**).
+* Haptics at amplitude above about 40 make speech sound muffled ("underwater"); `ds_stream.py` caps derived
+  haptics at 25 and direct haptics at 50.
+
+---
+
+## 7. Rumble, triggers, LEDs
+
+`dualsensectl` (v0.7) wraps these (output report `0x31`, 78 B, with CRC at 74..77 over Bluetooth). Verified to work
+over Bluetooth by feel/eye: adaptive trigger effects `feedback`, `weapon`, `vibration`, `off`; lightbar colour and
+brightness; player LEDs (**needs the `instant` argument**); mic LED. Findings:
+
+* `lightbar on` restores the default colour, not the last one; send the full `R G B BRIGHTNESS` instead.
+* **`led-brightness` has no visible effect** on this pad (tried with and without re-sending the LED pattern).
+* Steam or another program can overwrite these output reports (**not tested**: Steam is not installed here).
+
+---
+
+## 8. Phantom input while the Bluetooth mic is on (kernel bug)
+
+`hid-playstation` accepts any 78-byte `0x31` report with a valid CRC and parses it as gamepad state. Mic frames
+(type 2, `data[1] & 0x0F == 2`) are therefore reported as stick/button events: with the mic on, evdev on stock
+kernel 7.0.0-44 showed `ABS_X/Y/RX/RY` sweeping 0..255 and ~250 events on every button. Counts in a 4 s capture:
+2743 state reports (type 1) and 400 mic frames (type 2), perfectly separated by the nibble.
+
+Draft fix: `kernel/hid-playstation-ignore-bt-audio.patch` (return 0 when the type nibble is 2). It compiles against the
+7.0.0-44 headers; it was **never loaded or run** and needs a Signed-off-by before sending. Only CachyOS kernels are
+reported to carry a fix.
+
+---
+
+## 9. USB cable behaviour
+
+* **Audio (USB Audio Class), 4 channels, S16, 48 kHz.** ch1/ch2 = headphone L/R, **built-in speaker = ch2 (AUX1)**,
+  ch3/ch4 = the two haptic actuators (PCM). PipeWire's default HiFi profile exposes only a mono speaker sink that does
+  not reach ch2, so the card must use the **Pro Audio** profile (`wpctl set-profile <id> <pro-audio index>`).
+* **Cable while Bluetooth is connected:** the audio card appears, but the HID interface is rejected as a duplicate,
+  so there is no USB hidraw or input device.
+* **Dropping Bluetooth is not enough, and `USBDEVFS_RESET` does not help.** Detaching and reattaching the HID
+  interface does: `ioctl(fd, USBDEVFS_IOCTL=0xC0105512, struct{int ifno; int ioctl_code; void *data})` with
+  `USBDEVFS_DISCONNECT=0x5516` then `USBDEVFS_CONNECT=0x5517`, `ifno` = the interface of class 3. This needs write
+  access to `/dev/bus/usb/BBB/DDD`, which the last rule in `70-dualsense.rules` grants
+  (`SUBSYSTEM=="usb" ... TAG+="uaccess"`).
+* **Unplugging the cable powers the pad off**; a PS press reconnects over Bluetooth (pairing is kept). After a manual
+  `bluetoothctl disconnect` it sometimes needed two PS presses (**not investigated**).
+
+---
+
+## 10. How this repo exposes it to software
+
+| Layer | Name | Behaviour |
+|---|---|---|
+| PipeWire null sink | `dualsense_bt` "DualSense (Bluetooth)" | stereo: speaker audio, haptics derived from the bass |
+| PipeWire null sink | `dualsense_bt_4ch` "DualSense (Bluetooth) haptics 4ch" | ch1/2 speaker, ch3/4 direct haptics like the wired pad |
+| `ds_stream.py` | user service `ds-stream` | captures both monitors; Bluetooth -> 0x39 reports; cable -> 4 channels into the USB sound card |
+| `ds_power.py` | user service `ds-power` | idle dim/power-off, mute button -> mute LED, prefers the cable |
+| `ds_gui.py` | GTK4/libadwaita app + tray | settings in `~/.config/dualsense-improv/config.json` |
+
+Activity markers in `$XDG_RUNTIME_DIR`: `ds-busy` (touched by anything using the pad; counts as activity for the
+idle timer) and `ds-muted` (`1` when the mute LED is lit).
