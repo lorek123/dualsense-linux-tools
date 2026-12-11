@@ -140,8 +140,11 @@ def usb_mic_node():
 def mute_mic(a, usb=False):
     """Mic off by default: stream disabled, mute LED lit, and over USB the PipeWire source muted."""
     print("microphone: disabled by default (press the pad's mute button only changes the LED; apps can enable the mic)", flush=True)
-    ctl("microphone", "off", run=a.run)
-    ctl("microphone-led", "on", run=a.run)
+    for args in (("microphone", "off"), ("microphone-led", "on")):
+        for _ in range(4 if usb else 1):                 # right after the cable goes in the HID interface may still be re-probing
+            if ctl(*args, run=a.run) == 0:
+                break
+            time.sleep(1.0)
     if a.run:
         open(MUTE_STATE, "w").write("1")
     if usb and a.run:
@@ -179,7 +182,8 @@ def active(prev, cur, dead):
 def ctl(*args, run=True):
     print("  $ dualsensectl", *args, flush=True)
     if run:
-        subprocess.run(["dualsensectl", *args], check=False)
+        return subprocess.run(["dualsensectl", *args], check=False).returncode
+    return 0
 
 
 def main():

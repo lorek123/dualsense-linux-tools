@@ -1,0 +1,30 @@
+name: Bug report
+description: Something does not work with your controller
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: pad
+    attributes:
+      label: Controller model and firmware
+      description: "`dualsensectl info` shows the firmware. Standard DualSense (054c:0ce6) is the only model tested."
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, kernel, desktop
+      description: "e.g. Ubuntu 26.04, 7.0.0, GNOME on Wayland"
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Connection
+      options: [USB cable, Bluetooth, Both]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "`journalctl --user -u ds-power -u ds-stream --since -10min`. Remove Bluetooth addresses you do not want to share. Never paste link keys."
+      render: text
