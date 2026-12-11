@@ -84,6 +84,7 @@ if [ ${#missing[@]} -gt 0 ]; then
   uniq_missing="$(printf '%s\n' "${missing[@]}" | sort -u | tr '\n' ' ')"
   echo "  Debian/Ubuntu packages needed: $uniq_missing"
   if [ $DEPS = 1 ] && command -v apt-get >/dev/null; then
+    # shellcheck disable=SC2086  # intentional word splitting: a list of package names
     run $SUDO apt-get install -y $uniq_missing
   else
     echo "  install them (e.g. sudo apt install $uniq_missing) or re-run with --install-deps"

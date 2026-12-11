@@ -69,7 +69,6 @@ def main():
     zi = np.stack([sosfilt_zi(sos)] * 2, axis=-1) * 0.0
     counter, silent_since, last_stats = 0, None, time.monotonic()
     stat_peak, stat_n = 0, 0
-    running = True
     signal.signal(signal.SIGINT, lambda *_: globals().__setitem__("_stop", True))
     globals()["_stop"] = False
     nbytes, buf = BLOCK * 4, b""

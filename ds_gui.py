@@ -9,7 +9,7 @@ AppIndicator extension) and raises notifications for connect/disconnect and low 
   python3 ds_gui.py --hidden   start in the tray (used by autostart)
   python3 ds_gui.py --shots DIR  render each page to DIR/<page>.png and exit (testing)
 """
-import glob, json, os, subprocess, sys, threading, time
+import glob, json, os, subprocess, sys, threading
 
 import gi
 gi.require_version("Gtk", "4.0")

@@ -11,7 +11,7 @@ Opus: 48 kHz stereo, restricted CELT, 10 ms frames, CBR 160 kbit/s.
 Default is a dry run. --send writes to the Bluetooth hidraw node.
 Route/volume are set separately with dualsensectl (speaker internal, volume N).
 """
-import argparse, ctypes, glob, math, os, struct, sys, time, zlib
+import argparse, ctypes, glob, math, os, sys, time, zlib
 
 DEPTH = 0x20
 OPUS_RESTRICTED_CELT = 2052

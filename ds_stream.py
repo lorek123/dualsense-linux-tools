@@ -219,7 +219,7 @@ def main():
 
     silent_op, silent_hap = pcm_to_opus(lib, enc, np.zeros((OUT_FRAMES, 2)), 1.0), bytes(128)
     prev_tail, pending = np.zeros((PAD, 2)), None
-    seq = counter = n_sent = under = 0
+    seq = counter = n_sent = 0
     active, quiet_blocks, t_next = False, 0, None
     quiet_limit = int(a.idle / INTERVAL)
     t_start = last_stat = time.monotonic()

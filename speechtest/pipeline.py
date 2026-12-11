@@ -208,7 +208,7 @@ def run_speaker_round(sentence, speed, interval, amp, keep, route):
     import signal
     ref = os.path.join(OUT, "ref.wav")
     rec = os.path.join(OUT, f"spk_{speed}_{interval}.wav")
-    dur = tts(sentence, ref)
+    tts(sentence, ref)
     r = subprocess.Popen(["pw-record", "--rate", "16000", "--channels", "1", rec],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.0)

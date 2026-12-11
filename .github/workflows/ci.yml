@@ -1,0 +1,30 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ruff
+        uses: astral-sh/ruff-action@v3
+      - name: shellcheck
+        uses: ludeeus/action-shellcheck@2.0.0
+        with:
+          scandir: .
+          ignore_paths: speechtest
+      - name: Python syntax (py_compile, isolated mode)
+        run: python3 -I -m compileall -q *.py speechtest/*.py
+      - name: Shell syntax
+        run: bash -n install.sh
+      - name: polkit policy is well-formed XML
+        run: python3 -c "import xml.dom.minidom as m; m.parse('local.dualsense.pair.policy')"
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: unit tests
+        run: python3 -m unittest discover -s tests -v
