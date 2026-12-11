@@ -19,7 +19,7 @@ jobs:
       - name: actionlint (workflow files)
         uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2
       - name: Python syntax (py_compile, isolated mode)
-        run: python3 -I -m compileall -q src tests *.py speechtest/*.py
+        run: python3 -I -m compileall -q src tests ./*.py speechtest/*.py
       - name: Shell syntax
         run: bash -n install.sh
       - name: udev rules
