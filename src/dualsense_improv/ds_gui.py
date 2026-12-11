@@ -376,7 +376,7 @@ class Window(Adw.ApplicationWindow):
             w.setnchannels(2)
             w.setsampwidth(2)
             w.setframerate(48000)
-            w.writeframes(b"".join(struct.pack("<hh", *(int(9000 * math.sin(2 * math.pi * 440 * i / 48000)),) * 2)
+            w.writeframes(b"".join(struct.pack("<hh", *(int(20000 * math.sin(2 * math.pi * 440 * i / 48000)),) * 2)
                                    for i in range(48000)))
         run_bg("pw-cat", "--playback", "--target", "dualsense_bt", path,
                then=lambda r: self.toast("Tone played" if r.returncode == 0 else

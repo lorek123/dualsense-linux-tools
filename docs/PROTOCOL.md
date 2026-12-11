@@ -160,6 +160,7 @@ reported to carry a fix.
 * **Audio (USB Audio Class), 4 channels, S16, 48 kHz.** ch1/ch2 = headphone L/R, **built-in speaker = ch2 (AUX1)**,
   ch3/ch4 = the two haptic actuators (PCM). PipeWire's default HiFi profile exposes only a mono speaker sink that does
   not reach ch2, so the card must use the **Pro Audio** profile (`wpctl set-profile <id> <pro-audio index>`).
+* **Loudness over USB:** the pad's USB audio class `PCM` playback control defaults to 80% (-20 dB) and PipeWire's Pro Audio profile does not change it; `amixer -c N sset PCM 100%` is about 10x louder in amplitude. Also set the speaker volume (`dualsensectl volume 255`; 200 was audible but quiet on a 60% tone). `ds_stream.py` sets PCM to 100% when it switches to the cable; the speaker volume is left to the user/GUI. Both were judged by ear only.
 * **Cable while Bluetooth is connected:** the audio card appears, but the HID interface is rejected as a duplicate,
   so there is no USB hidraw or input device.
 * **Dropping Bluetooth is not enough, and `USBDEVFS_RESET` does not help.** Detaching and reattaching the HID

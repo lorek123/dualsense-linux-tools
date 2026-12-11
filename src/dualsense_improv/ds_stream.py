@@ -84,6 +84,19 @@ def usb_audio_node():
     return None
 
 
+def usb_pcm_full():
+    """The pad's USB audio class volume defaults to 80% (-20 dB), which makes the speaker very quiet: set it to 100%."""
+    try:
+        for line in open("/proc/asound/cards"):
+            if "USB-Audio - DualSense" in line:
+                card = line.split()[0]
+                subprocess.run(["amixer", "-c", card, "sset", "PCM", "100%"], capture_output=True, timeout=5)
+                print(f"USB audio hardware volume set to 100% (card {card})", flush=True)
+                return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def usb_block(cur, cur_d, a, sos, zi, sosd, zid):
     """One block of 4-channel USB audio: ch1/2 headphone L/R (speaker = ch2), ch3/4 haptic actuators."""
     out = np.zeros((len(cur), 4))
@@ -253,6 +266,8 @@ def main():
                 if want != usb_mode:
                     usb_mode = want
                     print("output: " + ("USB cable" if usb_mode else "Bluetooth"), flush=True)
+                    if usb_mode:
+                        usb_pcm_full()
                     if not usb_mode and usb_proc:
                         usb_proc.stdin.close()
                         usb_proc.terminate()
