@@ -1,18 +1,23 @@
-# dualsense-linux-tools: DualSense on Linux
+# dualsense-linux-tools: pair a DualSense over USB, like a PS5
 
-PS5-style pairing over USB, speaker, headphone and haptics over Bluetooth, idle power saving and a settings app, for a standard DualSense (054c:0ce6) on Linux.
+Plug a DualSense into a Linux PC, run one command, unplug it and press PS: it connects over Bluetooth with no pairing dialog. Around that, a set of tools for the rest of the pad on Linux: audio and haptics over Bluetooth, idle power saving, and a settings app.
 
-> **Status: experimental.** Everything was verified on **one standard DualSense** (firmware `110002a`) on Ubuntu 26.04 / GNOME / PipeWire, plus a short pairing test on Fedora-based Bazzite. Report layouts come from community projects (see Prior art) and may change with other firmware. DualSense Edge, KDE and most distributions are untested; [`docs/DECISIONS.md`](docs/DECISIONS.md) lists what was *not* investigated.
+> **Status: experimental.** Everything was verified on **one standard DualSense** (firmware `110002a`) on Ubuntu 26.04 / GNOME / PipeWire, plus a short pairing test on Fedora-based Bazzite. Report layouts come from community projects and may change with other firmware. DualSense Edge, KDE and most distributions are untested; [`docs/DECISIONS.md`](docs/DECISIONS.md) lists what was *not* investigated.
 
 *Not affiliated with or endorsed by Sony. "DualSense" and "PlayStation" are trademarks of Sony Interactive Entertainment. The command is `dualsense-linux-tools`, with the short alias `ds-tools`.*
 
-## What it does
-- **Pair over USB like a PS5**: plug the pad in, `dualsense-linux-tools pair --install`, unplug, press PS. Optional automatic pairing on plug-in.
-- **Audio to the pad**: two PipeWire outputs, "DualSense (Bluetooth)" and "DualSense (Bluetooth) haptics 4ch", that play to the pad's speaker, headphone jack and haptic actuators. They follow the cable: over USB the same outputs feed the pad's USB sound card.
-- **Use the cable when it is attached** and fall back to the kept Bluetooth pairing when it is unplugged.
-- **Power saving**: lightbar and LEDs off after idle, power-off after a longer idle; microphone off by default.
-- **Settings app** (GTK4/libadwaita, tray icon): lightbar, player LEDs, adaptive triggers, route and volume, power options.
-- **Not included**: making games see a wired pad (see Prior art), firmware updates, the DualSense Edge.
+## What is new here
+- **PS5-style USB pairing for Linux.** The pad's pairing reports (0x09 read, 0x0A write: host address plus a 16-byte link key, documented by [others](https://gist.github.com/dogtopus/894da226d73afb3bdd195df41b3a26aa)) are written over USB, and the matching BlueZ pairing file is installed, which BlueZ has no API for. An optional root helper makes that passwordless. As far as we could find, no other Linux tool does this (searched GitHub and the web; absence of evidence, not proof).
+- **A kernel bug write-up and draft patch.** With the Bluetooth microphone on, the stock `hid-playstation` driver reports the audio frames as phantom stick and button input. `kernel/` has a draft patch (compiled, never loaded, not sent upstream) and `docs/PROTOCOL.md` the evidence.
+- **Verified protocol notes** for what we touched, including findings that cost time: the Bluetooth mic needs a keepalive about every 2 s, speaker reports must be paced at 21.333 ms, and pairing a pad that is still connected to another host leaves a half-written pairing.
+
+## What builds on other projects
+Bluetooth speaker and haptics, LED/trigger control and PipeWire sinks already exist in other open-source tools (see Prior art); this repo reimplements and verifies them and packages them together without a root service:
+- **Audio to the pad:** two PipeWire outputs, "DualSense (Bluetooth)" and "DualSense (Bluetooth) haptics 4ch", that play to the speaker, headphone jack and haptic actuators. They follow the cable: over USB the same outputs feed the pad's USB sound card.
+- **Cable preference:** use USB when it is attached, fall back to the kept Bluetooth pairing when it is unplugged.
+- **Power saving:** lightbar and LEDs off after idle, power-off after a longer idle; microphone off by default.
+- **Settings app** (GTK4/libadwaita, tray icon): lightbar, player LEDs, adaptive triggers (through `dualsensectl`), route and volume, power options.
+- **Not included:** making games see a wired pad (see Prior art), firmware updates, the DualSense Edge.
 
 ## Install
 **As a Python package (recommended; works on immutable distributions too):**
@@ -65,7 +70,7 @@ Written by the app to `~/.config/dualsense-linux-tools/config.json` and read by 
 | `lightbar` | unset | `[R, G, B, brightness]` restored after idle dimming |
 
 ## Prior art (checked 2026-12)
-Other open-source tools cover overlapping ground: [ds5bridge](https://github.com/snooptheone/ds5bridge) and [vds-mango](https://github.com/M0n7y5/vds-mango) (virtual USB DualSense via vhci_hcd so games see a wired pad; vds-mango needs a CachyOS kernel with the same audio-report fix), [mdrv-ds](https://github.com/mdrv/mdrv-ds-linux) (L2CAP proxy), [LinuxAudio4Dualsense5](https://github.com/GeorgLegato/LinuxAudio4Dualsense5) (PipeWire speaker sink + mic source), [SAxense](https://github.com/egormanga/SAxense) (BT haptics PoC), and [dualsensectl](https://github.com/nowrep/dualsensectl), which this project calls for LEDs, triggers and volume. This repo differs by needing no root service, no bluetoothd override and no virtual device: it writes reports through hidraw next to the stock driver. It does not make games see a wired pad.
+Other open-source tools cover overlapping ground: [ds5bridge](https://github.com/snooptheone/ds5bridge) and [vds-mango](https://github.com/M0n7y5/vds-mango) (virtual USB DualSense via vhci_hcd so games see a wired pad; vds-mango needs a CachyOS kernel with the same audio-report fix), [mdrv-ds](https://github.com/mdrv/mdrv-ds-linux) (L2CAP proxy), [LinuxAudio4Dualsense5](https://github.com/GeorgLegato/LinuxAudio4Dualsense5) (PipeWire speaker sink + mic source), [SAxense](https://github.com/egormanga/SAxense) (BT haptics PoC), and [dualsensectl](https://github.com/nowrep/dualsensectl), which this project calls for LEDs, triggers and volume. More Bluetooth audio/haptics implementations: [DS5Dongle](https://github.com/loteran/DS5Dongle), [awalol/dualsense-bt-haptics](https://github.com/awalol/dualsense-bt-haptics), [Gcsman110/dualsense-bluetooth-audio](https://github.com/Gcsman110/dualsense-bluetooth-audio), [sendement/dualsense-haptics](https://github.com/sendement/dualsense-haptics). Reports 0x09/0x0A are documented in [this gist](https://gist.github.com/dogtopus/894da226d73afb3bdd195df41b3a26aa). Audio and haptics here are therefore not new; the combination without a root service is. This repo differs by needing no root service, no bluetoothd override and no virtual device: it writes reports through hidraw next to the stock driver. It does not make games see a wired pad.
 
 ## Known limits
 - Tested on one pad and firmware; behaviour elsewhere is unknown. Power savings were never measured (the pad reports battery in 10% steps).
