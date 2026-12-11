@@ -42,7 +42,7 @@ put() {   # put FILE < content
 }
 have_session() {   # a user manager exists AND it reads units from the folder we write to (a sandbox XDG dir must not touch real services)
   [ -n "${XDG_RUNTIME_DIR:-}" ] && systemctl --user show-environment >/dev/null 2>&1 &&
-    systemctl --user show -p UnitPath --value 2>/dev/null | tr ' ' '\n' | grep -qx "$UNITS"
+    [ -n "$(systemctl --user show -p UnitPath --value 2>/dev/null | tr ' ' '\n' | grep -x "$UNITS" || true)" ]
 }
 
 # ------------------------------------------------------------------ uninstall
@@ -103,7 +103,7 @@ if [ $SYSTEM = 1 ]; then
   run $SUDO udevadm trigger --subsystem-match=hidraw
   echo "-- pairing helper (lets pair.py --install / auto-pair install the BlueZ pairing without a password prompt)"
   run $SUDO install -D -m 0755 -o root -g root "$DIR/src/dualsense_linux_tools/data/dualsense-pair-helper" /usr/local/libexec/dualsense-pair-helper
-  if ! findmnt -no OPTIONS -T /usr/share/polkit-1/actions 2>/dev/null | tr , '\n' | grep -qx ro; then
+  if [ -z "$(findmnt -no OPTIONS -T /usr/share/polkit-1/actions 2>/dev/null | tr , '\n' | grep -x ro || true)" ]; then
     run $SUDO install -m 0644 -o root -g root "$DIR/src/dualsense_linux_tools/data/local.dualsense.pair.policy" /usr/share/polkit-1/actions/local.dualsense.pair.policy
   elif [ -d /etc/polkit-1/rules.d ]; then                 # immutable /usr (Bazzite, Silverblue): use a rules file instead of an action
     echo "   /usr is read-only: using a polkit rule for user $(id -un) instead of an action file"
