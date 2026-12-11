@@ -7,3 +7,7 @@ extend-exclude = ["speechtest/.venv", "speechtest/models"]
 # Real bugs only (pyflakes, bugbear, syntax errors); the code base uses compact one-line imports and long lines on purpose.
 select = ["E4", "E7", "E9", "F", "B"]
 ignore = ["E401", "E402", "E741", "B905"]
+
+[tool.codespell]
+ignore-words-list = "assertIn"
+skip = "speechtest/.venv,speechtest/models,.git"

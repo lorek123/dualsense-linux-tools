@@ -8,23 +8,38 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: ruff
-        uses: astral-sh/ruff-action@v3
+        uses: astral-sh/ruff-action@4919ec5cf1f49eff0871dbcea0da843445b837e6 # v3
       - name: shellcheck
-        uses: ludeeus/action-shellcheck@2.0.0
+        uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # 2.0.0
         with:
           scandir: .
           ignore_paths: speechtest
+      - name: actionlint (workflow files)
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2
       - name: Python syntax (py_compile, isolated mode)
         run: python3 -I -m compileall -q *.py speechtest/*.py
       - name: Shell syntax
         run: bash -n install.sh
+      - name: udev rules
+        run: udevadm verify 70-dualsense.rules
       - name: polkit policy is well-formed XML
         run: python3 -c "import xml.dom.minidom as m; m.parse('local.dualsense.pair.policy')"
+      - name: codespell
+        run: pipx run codespell
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: unit tests
         run: python3 -m unittest discover -s tests -v
