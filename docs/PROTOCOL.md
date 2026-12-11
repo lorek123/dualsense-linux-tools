@@ -50,6 +50,8 @@ then `systemctl restart bluetooth`. Afterwards a PS-button press connects the pa
 survived power cycling. After `--apply` the read-back of `0x09` showed an all-zero host address, which did not
 matter in practice (**not investigated**).
 
+**Do not pair while the pad is connected to another host over Bluetooth** (e.g. cable plugged in while it is still linked to another PC). Observed once: the pad took the new host address but kept its old key (half-written pairing): it connected to the new host for a moment and dropped, and `0x09` read-back stayed stale. Disconnect or remove the pad on the other host first, then pair again with `pair --install --force`; the second attempt worked and the read-back showed the new host immediately. The cause is inferred, not proven.
+
 The link key is a secret: it is never printed or logged, and the staged copy is deleted after installing.
 
 ---
