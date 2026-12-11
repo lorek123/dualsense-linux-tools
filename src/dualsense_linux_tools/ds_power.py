@@ -19,11 +19,11 @@ BUSY = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ds-busy")
 
 
 def load_config():
-    """GUI-edited settings: ~/.config/dualsense-improv/config.json (command-line flags still override)."""
+    """GUI-edited settings: ~/.config/dualsense-linux-tools/config.json (command-line flags still override)."""
     import json
     try:
         with open(os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
-                               "dualsense-improv", "config.json")) as f:
+                               "dualsense-linux-tools", "config.json")) as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}
@@ -160,7 +160,7 @@ def auto_pair(a):
     if not a.auto_pair or _pair_tried[0] or not usb_hidraw():
         return
     _pair_tried[0] = True
-    cmd = [sys.executable, "-m", "dualsense_improv.pair"]
+    cmd = [sys.executable, "-m", "dualsense_linux_tools.pair"]
     print("auto-pair: checking which host the pad is paired to" + ("" if a.run else " (dry run)"), flush=True)
     r = subprocess.run(cmd + (["--install"] if a.run else []), capture_output=True, text=True, timeout=180,
                        env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})

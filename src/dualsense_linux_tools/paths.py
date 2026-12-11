@@ -14,7 +14,7 @@ def from_checkout():
 
 
 def launcher(sub, python=None):
-    """Shell-quoted command line that starts `dualsense-improv <sub>` with the given Python."""
-    cmd = [python or sys.executable, "-m", "dualsense_improv", sub]
+    """Shell-quoted command line that starts `dualsense-linux-tools <sub>` with the given Python."""
+    cmd = [python or sys.executable, "-m", "dualsense_linux_tools", sub]
     prefix = ["env", f"PYTHONPATH={SRC_DIR}"] if from_checkout() else []
     return " ".join(shlex.quote(c) for c in prefix + cmd)

@@ -1,4 +1,4 @@
-"""`dualsense-improv <command> [args]`: one entry point for every tool."""
+"""`dualsense-linux-tools <command> [args]`: one entry point for every tool."""
 import importlib
 import sys
 
@@ -19,7 +19,7 @@ COMMANDS = {
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ("-h", "--help"):
-        print("usage: dualsense-improv COMMAND [ARGS]   (COMMAND -h for its options)\n")
+        print("usage: dualsense-linux-tools COMMAND [ARGS]   (COMMAND -h for its options)\n")
         for name, (_, desc) in COMMANDS.items():
             print(f"  {name:15} {desc}")
         return 0
@@ -31,7 +31,7 @@ def main(argv=None):
         print(f"unknown command: {argv[0]} (try --help)", file=sys.stderr)
         return 2
     mod = importlib.import_module("." + COMMANDS[argv[0]][0], __package__)
-    sys.argv = [f"dualsense-improv {argv[0]}"] + argv[1:]
+    sys.argv = [f"dualsense-linux-tools {argv[0]}"] + argv[1:]
     return mod.main()
 
 

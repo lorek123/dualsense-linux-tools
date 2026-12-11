@@ -45,7 +45,7 @@ def adapter_addr():
 
 def state_dir():
     home = os.path.expanduser("~" + os.environ["SUDO_USER"]) if os.environ.get("SUDO_USER") else os.path.expanduser("~")
-    d = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.join(home, ".local", "state")), "dualsense-improv")
+    d = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.join(home, ".local", "state")), "dualsense-linux-tools")
     os.makedirs(d, mode=0o700, exist_ok=True)
     if os.environ.get("SUDO_UID"):                           # run through sudo: keep the folder the user's
         os.chown(d, int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", os.environ["SUDO_UID"])))

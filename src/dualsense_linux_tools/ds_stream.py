@@ -24,11 +24,11 @@ BUSY = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ds-busy")   # te
 
 
 def load_config():
-    """GUI-edited settings: ~/.config/dualsense-improv/config.json (command-line flags still override)."""
+    """GUI-edited settings: ~/.config/dualsense-linux-tools/config.json (command-line flags still override)."""
     import json
     try:
         with open(os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
-                               "dualsense-improv", "config.json")) as f:
+                               "dualsense-linux-tools", "config.json")) as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}

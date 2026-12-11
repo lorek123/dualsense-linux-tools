@@ -1,4 +1,4 @@
-"""dualsense-improv setup: install or remove the user services, PipeWire outputs and launcher.
+"""dualsense-linux-tools setup: install or remove the user services, PipeWire outputs and launcher.
 
 Dry run by default (prints what it would check, write and enable); add --apply to do it.
 Standard library only, so it runs before numpy/scipy are installed and can tell you what is missing.
@@ -19,7 +19,7 @@ CONF = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
 DATA = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
 UNITS = os.path.join(CONF, "systemd", "user")
 PWCONF = os.path.join(CONF, "pipewire", "pipewire.conf.d")
-APPCONF = os.path.join(CONF, "dualsense-improv")
+APPCONF = os.path.join(CONF, "dualsense-linux-tools")
 SERVICES = ("ds-power.service", "ds-stream.service")
 HELPER = "/usr/local/libexec/dualsense-pair-helper"
 
@@ -161,6 +161,17 @@ def install_system(r):
             os.remove(t.name)
 
 
+def migrate_old_names(r):
+    """The project used to be called dualsense-improv: move its config and state folders to the new names."""
+    state = os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state"))
+    for base in (CONF, state):
+        old, new = os.path.join(base, "dualsense-improv"), os.path.join(base, "dualsense-linux-tools")
+        if os.path.isdir(old) and not os.path.exists(new):
+            print(f"  move {old} -> {new}")
+            if r.apply:
+                os.rename(old, new)
+
+
 def uninstall(r, purge):
     if have_session():
         r.run("systemctl", "--user", "disable", "--now", *SERVICES, check=False)
@@ -179,14 +190,14 @@ def uninstall(r, purge):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="dualsense-improv setup", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="dualsense-linux-tools setup", description=__doc__.split("\n\n")[0])
     ap.add_argument("--apply", action="store_true", help="really do it (default: dry run)")
     ap.add_argument("--no-services", action="store_true", help="write files but do not enable/start the services")
     ap.add_argument("--autostart", action="store_true", help="start the settings app in the tray at login")
     ap.add_argument("--system", action="store_true", help="install the udev rule and pairing helper (root, once)")
     ap.add_argument("--ignore-missing", action="store_true", help="continue although required dependencies are missing")
     ap.add_argument("--uninstall", action="store_true")
-    ap.add_argument("--purge", action="store_true", help="with --uninstall: also delete ~/.config/dualsense-improv")
+    ap.add_argument("--purge", action="store_true", help="with --uninstall: also delete ~/.config/dualsense-linux-tools")
     a = ap.parse_args()
     r = Runner(a.apply)
     print("== APPLYING changes ==" if a.apply else "== DRY RUN: nothing is changed (add --apply) ==")
@@ -213,6 +224,7 @@ def main():
     elif not os.path.exists("/etc/udev/rules.d/70-dualsense.rules"):
         print("-- note: no udev rule installed; hidraw needs root without it. Re-run with --system.")
 
+    migrate_old_names(r)
     print("-- user services")
     r.put(os.path.join(UNITS, "ds-power.service"),
           unit_text("DualSense idle power saving and mute-button LED", "power", "--run"))
@@ -240,8 +252,8 @@ def main():
         else:
             print("  no systemd user session here: run 'systemctl --user enable --now ds-power ds-stream' after login")
     print("\nDone. Next steps:\n"
-          "  * Pair a controller to this PC with the pad on USB: dualsense-improv pair (dry run), then --install\n"
-          "  * Open \"DualSense Control\" from the app grid, or: dualsense-improv gui\n"
+          "  * Pair a controller to this PC with the pad on USB: dualsense-linux-tools pair (dry run), then --install\n"
+          "  * Open \"DualSense Control\" from the app grid, or: dualsense-linux-tools gui\n"
           "  * Pick \"DualSense (Bluetooth)\" or \"DualSense (Bluetooth) haptics 4ch\" as an audio output.\n"
           "  * Speaker route and volume: dualsensectl speaker internal; dualsensectl volume 200")
     if not a.apply:

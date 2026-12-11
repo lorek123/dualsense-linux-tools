@@ -1,11 +1,13 @@
-# dualsense-improv: DualSense on Linux
+# dualsense-linux-tools: DualSense on Linux
 
 PS5-style pairing over USB, speaker, headphone and haptics over Bluetooth, idle power saving and a settings app, for a standard DualSense (054c:0ce6) on Linux.
 
 > **Status: experimental.** Everything was verified on **one standard DualSense** (firmware `110002a`) on Ubuntu 26.04 / GNOME / PipeWire, plus a short pairing test on Fedora-based Bazzite. Report layouts come from community projects (see Prior art) and may change with other firmware. DualSense Edge, KDE and most distributions are untested; [`docs/DECISIONS.md`](docs/DECISIONS.md) lists what was *not* investigated.
 
+*Not affiliated with or endorsed by Sony. "DualSense" and "PlayStation" are trademarks of Sony Interactive Entertainment. The command is `dualsense-linux-tools`, with the short alias `ds-tools`.*
+
 ## What it does
-- **Pair over USB like a PS5**: plug the pad in, `dualsense-improv pair --install`, unplug, press PS. Optional automatic pairing on plug-in.
+- **Pair over USB like a PS5**: plug the pad in, `dualsense-linux-tools pair --install`, unplug, press PS. Optional automatic pairing on plug-in.
 - **Audio to the pad**: two PipeWire outputs, "DualSense (Bluetooth)" and "DualSense (Bluetooth) haptics 4ch", that play to the pad's speaker, headphone jack and haptic actuators. They follow the cable: over USB the same outputs feed the pad's USB sound card.
 - **Use the cable when it is attached** and fall back to the kept Bluetooth pairing when it is unplugged.
 - **Power saving**: lightbar and LEDs off after idle, power-off after a longer idle; microphone off by default.
@@ -16,8 +18,8 @@ PS5-style pairing over USB, speaker, headphone and haptics over Bluetooth, idle 
 **As a Python package (recommended; works on immutable distributions too):**
 ```
 pipx install --system-site-packages .       # or: uv tool install --system-site-packages .
-dualsense-improv setup                       # dry run: shows what it would check, write and enable
-dualsense-improv setup --apply --system      # --system installs the udev rule and the pairing helper (root, once)
+dualsense-linux-tools setup                       # dry run: shows what it would check, write and enable
+dualsense-linux-tools setup --apply --system      # --system installs the udev rule and the pairing helper (root, once)
 ```
 `--system-site-packages` lets the package use the distribution's GTK 4 / libadwaita for the settings app (numpy and scipy are bundled).
 
@@ -29,13 +31,13 @@ dualsense-improv setup --apply --system      # --system installs the udev rule a
 
 ## Quick start
 ```
-dualsense-improv pair                        # pad on USB: dry run, shows controller, current host, this adapter
-dualsense-improv pair --install              # write the pairing to the pad and to BlueZ (add --force to re-key)
+dualsense-linux-tools pair                        # pad on USB: dry run, shows controller, current host, this adapter
+dualsense-linux-tools pair --install              # write the pairing to the pad and to BlueZ (add --force to re-key)
 ```
-Then unplug the cable and press the PS button. If a pad is connected to another computer over Bluetooth, disconnect or remove it there first, or the pairing can end up half-written (see `docs/PROTOCOL.md`). Open "DualSense Control" from the app grid (or `dualsense-improv gui`), and pick "DualSense (Bluetooth)" as an audio output. The built-in speaker is quiet: the app's volume slider (default 255) is saved and re-sent at every connect; over USB the streamer also raises the pad's USB hardware volume to 100%. A plugged headset mutes the speaker.
+Then unplug the cable and press the PS button. If a pad is connected to another computer over Bluetooth, disconnect or remove it there first, or the pairing can end up half-written (see `docs/PROTOCOL.md`). Open "DualSense Control" from the app grid (or `dualsense-linux-tools gui`), and pick "DualSense (Bluetooth)" as an audio output. The built-in speaker is quiet: the app's volume slider (default 255) is saved and re-sent at every connect; over USB the streamer also raises the pad's USB hardware volume to 100%. A plugged headset mutes the speaker.
 
 ## Commands
-`dualsense-improv --help` lists them; each has `-h`. Anything that sends to the pad is a dry run until you pass `--send` / `--run` / `--apply` / `--install`.
+`dualsense-linux-tools --help` lists them; each has `-h`. Anything that sends to the pad is a dry run until you pass `--send` / `--run` / `--apply` / `--install`.
 
 | Command | What it does |
 |---|---|
@@ -49,7 +51,7 @@ Then unplug the cable and press the PS button. If a pad is connected to another 
 | `mic-record` | record the pad's microphone over Bluetooth |
 
 ## Settings
-Written by the app to `~/.config/dualsense-improv/config.json` and read by the services at start (command-line flags win).
+Written by the app to `~/.config/dualsense-linux-tools/config.json` and read by the services at start (command-line flags win).
 
 | Key | Default | Meaning |
 |---|---|---|

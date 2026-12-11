@@ -10,7 +10,7 @@
 #          --autostart    start the GUI in the tray at login
 #          --system       install the udev rule (hidraw access without root) with pkexec/sudo
 #          --install-deps install missing packages with apt (Debian/Ubuntu only; pkexec/sudo)
-#          --purge        with --uninstall: also delete ~/.config/dualsense-improv
+#          --purge        with --uninstall: also delete ~/.config/dualsense-linux-tools
 # The tools run from this folder, so keep it where it is (or re-run the installer after moving it).
 set -euo pipefail
 
@@ -29,7 +29,7 @@ CONF="${XDG_CONFIG_HOME:-$HOME/.config}"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 UNITS="$CONF/systemd/user"
 PWCONF="$CONF/pipewire/pipewire.conf.d"
-APPCONF="$CONF/dualsense-improv"
+APPCONF="$CONF/dualsense-linux-tools"
 # system python: the services must not depend on pyenv shims or virtualenvs
 if [ -x /usr/bin/python3 ]; then PY=/usr/bin/python3; else PY="$(command -v python3 || echo python3)"; fi
 SUDO="$(command -v pkexec || command -v sudo || true)"
@@ -98,13 +98,13 @@ fi
 # ------------------------------------------------------------------ udev rule
 if [ $SYSTEM = 1 ]; then
   echo "-- udev rule (hidraw access for your user, needs root)"
-  run $SUDO install -m 0644 "$DIR/src/dualsense_improv/data/70-dualsense.rules" /etc/udev/rules.d/70-dualsense.rules
+  run $SUDO install -m 0644 "$DIR/src/dualsense_linux_tools/data/70-dualsense.rules" /etc/udev/rules.d/70-dualsense.rules
   run $SUDO udevadm control --reload
   run $SUDO udevadm trigger --subsystem-match=hidraw
   echo "-- pairing helper (lets pair.py --install / auto-pair install the BlueZ pairing without a password prompt)"
-  run $SUDO install -D -m 0755 -o root -g root "$DIR/src/dualsense_improv/data/dualsense-pair-helper" /usr/local/libexec/dualsense-pair-helper
+  run $SUDO install -D -m 0755 -o root -g root "$DIR/src/dualsense_linux_tools/data/dualsense-pair-helper" /usr/local/libexec/dualsense-pair-helper
   if ! findmnt -no OPTIONS -T /usr/share/polkit-1/actions 2>/dev/null | tr , '\n' | grep -qx ro; then
-    run $SUDO install -m 0644 -o root -g root "$DIR/src/dualsense_improv/data/local.dualsense.pair.policy" /usr/share/polkit-1/actions/local.dualsense.pair.policy
+    run $SUDO install -m 0644 -o root -g root "$DIR/src/dualsense_linux_tools/data/local.dualsense.pair.policy" /usr/share/polkit-1/actions/local.dualsense.pair.policy
   elif [ -d /etc/polkit-1/rules.d ]; then                 # immutable /usr (Bazzite, Silverblue): use a rules file instead of an action
     echo "   /usr is read-only: using a polkit rule for user $(id -un) instead of an action file"
     RULE=$(mktemp)

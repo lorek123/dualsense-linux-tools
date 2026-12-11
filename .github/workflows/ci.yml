@@ -23,9 +23,9 @@ jobs:
       - name: Shell syntax
         run: bash -n install.sh
       - name: udev rules
-        run: udevadm verify src/dualsense_improv/data/70-dualsense.rules
+        run: udevadm verify src/dualsense_linux_tools/data/70-dualsense.rules
       - name: polkit policy is well-formed XML
-        run: python3 -c "import xml.dom.minidom as m; m.parse('src/dualsense_improv/data/local.dualsense.pair.policy')"
+        run: python3 -c "import xml.dom.minidom as m; m.parse('src/dualsense_linux_tools/data/local.dualsense.pair.policy')"
       - name: codespell
         run: pipx run codespell
   secrets:
@@ -54,5 +54,5 @@ jobs:
           /tmp/venv/bin/python -m build --wheel --outdir /tmp/dist .
           python3 -m venv /tmp/clean
           /tmp/clean/bin/pip install -q /tmp/dist/*.whl
-          /tmp/clean/bin/dualsense-improv --version
-          /tmp/clean/bin/dualsense-improv setup | head -20
+          /tmp/clean/bin/dualsense-linux-tools --version
+          /tmp/clean/bin/dualsense-linux-tools setup | head -20

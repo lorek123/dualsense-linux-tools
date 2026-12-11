@@ -183,7 +183,7 @@ reported to carry a fix.
 | PipeWire null sink | `dualsense_bt_4ch` "DualSense (Bluetooth) haptics 4ch" | ch1/2 speaker, ch3/4 direct haptics like the wired pad |
 | `ds_stream.py` | user service `ds-stream` | captures both monitors; Bluetooth -> 0x39 reports; cable -> 4 channels into the USB sound card |
 | `ds_power.py` | user service `ds-power` | idle dim/power-off, mute button -> mute LED, prefers the cable |
-| `ds_gui.py` | GTK4/libadwaita app + tray | settings in `~/.config/dualsense-improv/config.json` |
+| `ds_gui.py` | GTK4/libadwaita app + tray | settings in `~/.config/dualsense-linux-tools/config.json` |
 
 Activity markers in `$XDG_RUNTIME_DIR`: `ds-busy` (touched by anything using the pad; counts as activity for the
 idle timer) and `ds-muted` (`1` when the mute LED is lit).

@@ -18,7 +18,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from .paths import launcher
 
 APP_ID = "local.dualsense.Control"
-CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "dualsense-improv")
+CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "dualsense-linux-tools")
 CONF = os.path.join(CONF_DIR, "config.json")
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 DEFAULTS = {"dim_after": 60, "off_after": 600, "haptics_max": 25, "haptics_gain": 3.0, "direct_max": 50,

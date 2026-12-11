@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, "src", "dualsense_improv")
+SRC = os.path.join(ROOT, "src", "dualsense_linux_tools")
 
 
 def load(name, fname):
@@ -52,7 +52,7 @@ if __name__ == "__main__":
 class CliTest(unittest.TestCase):
     def run_cli(self, *args, env=None):
         e = {**os.environ, "PYTHONPATH": os.path.join(ROOT, "src"), **(env or {})}
-        return subprocess.run([sys.executable, "-m", "dualsense_improv", *args], capture_output=True, text=True, env=e)
+        return subprocess.run([sys.executable, "-m", "dualsense_linux_tools", *args], capture_output=True, text=True, env=e)
 
     def test_help_lists_commands(self):
         r = self.run_cli("--help")
