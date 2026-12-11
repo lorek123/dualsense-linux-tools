@@ -22,7 +22,8 @@ CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/
 CONF = os.path.join(CONF_DIR, "config.json")
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 DEFAULTS = {"dim_after": 60, "off_after": 600, "haptics_max": 25, "haptics_gain": 3.0, "direct_max": 50,
-            "amp": 0.9, "headphone": False, "prefer_usb": True, "auto_pair_usb": False, "speaker_volume": 255}
+            "amp": 0.9, "headphone": False, "prefer_usb": True, "auto_pair_usb": False, "speaker_volume": 255,
+            "mic_muted_default": True}
 EFFECTS = [
     ("Off", "off", []),
     ("Resistance", "feedback", [("Start position", 0, 9, 5), ("Strength", 0, 8, 5)]),
@@ -502,6 +503,11 @@ class Window(Adw.ApplicationWindow):
         self.sw_pair.set_active(bool(self.conf.get("auto_pair_usb", False)))
         self.sw_pair.connect("notify::active", self.on_auto_pair)
         g.add(self.sw_pair)
+        self.sw_mic = Adw.SwitchRow(title="Microphone off when the controller connects",
+                                    subtitle="Disables the mic stream and lights the mute LED; over USB it also mutes the microphone input")
+        self.sw_mic.set_active(bool(self.conf.get("mic_muted_default", True)))
+        self.sw_mic.connect("notify::active", self.on_mic_default)
+        g.add(self.sw_mic)
         g.add(self.dim)
         g.add(self.off)
         b = Gtk.Button(label="Apply", css_classes=["suggested-action"], halign=Gtk.Align.START, margin_top=12)
@@ -526,6 +532,12 @@ class Window(Adw.ApplicationWindow):
         save_conf(self.conf)
         run_bg("systemctl", "--user", "restart", "ds-power.service",
                then=lambda r: self.toast("USB preferred" if row.get_active() else "Bluetooth and USB left as they are"))
+
+    def on_mic_default(self, row, _):
+        self.conf["mic_muted_default"] = row.get_active()
+        save_conf(self.conf)
+        run_bg("systemctl", "--user", "restart", "ds-power.service",
+               then=lambda r: self.toast("Microphone off at connect" if row.get_active() else "Microphone left as the pad has it"))
 
     def on_auto_pair(self, row, _):
         self.conf["auto_pair_usb"] = row.get_active()

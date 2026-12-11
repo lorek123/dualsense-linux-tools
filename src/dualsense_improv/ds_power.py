@@ -120,6 +120,36 @@ def prefer_usb(a):
 
 
 _pair_tried = [False]
+_usb_mic_done = [False]
+
+
+def usb_mic_node():
+    """PipeWire id of the pad's USB microphone source, or None."""
+    import json
+    try:
+        objs = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    for o in objs:
+        name = o.get("info", {}).get("props", {}).get("node.name", "") if o.get("type") == "PipeWire:Interface:Node" else ""
+        if name.startswith("alsa_input.usb-Sony") and "DualSense" in name:
+            return o["id"]
+    return None
+
+
+def mute_mic(a, usb=False):
+    """Mic off by default: stream disabled, mute LED lit, and over USB the PipeWire source muted."""
+    print("microphone: disabled by default (press the pad's mute button only changes the LED; apps can enable the mic)", flush=True)
+    ctl("microphone", "off", run=a.run)
+    ctl("microphone-led", "on", run=a.run)
+    if a.run:
+        open(MUTE_STATE, "w").write("1")
+    if usb and a.run:
+        node = usb_mic_node()
+        if node is not None:
+            ctl_cmd = ["wpctl", "set-mute", str(node), "1"]
+            print("  $", *ctl_cmd, flush=True)
+            subprocess.run(ctl_cmd, check=False)
 
 
 def auto_pair(a):
@@ -162,6 +192,8 @@ def main():
                     help="do not switch to USB when the cable is attached")
     ap.add_argument("--auto-pair", dest="auto_pair", action="store_true", default=bool(cfg.get("auto_pair_usb", False)),
                     help="pair the pad to this PC over USB when it is not paired yet (needs pkexec)")
+    ap.add_argument("--mic-on", dest="mic_muted", action="store_false", default=bool(cfg.get("mic_muted_default", True)),
+                    help="do not disable the microphone when the controller connects")
     ap.add_argument("--run", action="store_true", help="actually send commands (default: print only)")
     ap.add_argument("--max-seconds", type=float, default=0, help="exit after this long (testing)")
     a = ap.parse_args()
@@ -171,6 +203,10 @@ def main():
             return
         if not usb_device():
             _pair_tried[0] = False
+            _usb_mic_done[0] = False
+        elif a.mic_muted and not _usb_mic_done[0] and usb_hidraw():
+            _usb_mic_done[0] = True
+            mute_mic(a, usb=True)
         elif a.auto_pair:
             auto_pair(a)
         if a.prefer_usb and usb_device():                    # cable attached: use USB, idle saving does not apply
@@ -208,6 +244,9 @@ def restore(a):
 def session(a, dev):
     fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
     prev, last, dimmed, muted = None, time.monotonic(), False, False
+    if a.mic_muted:
+        mute_mic(a)
+        muted = True
     last_usb = 0.0
     t0 = last
     print(f"watching {dev}: dim after {a.dim_after:.0f}s, power off after {a.off_after:.0f}s"
