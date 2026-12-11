@@ -22,7 +22,7 @@ CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/
 CONF = os.path.join(CONF_DIR, "config.json")
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 DEFAULTS = {"dim_after": 60, "off_after": 600, "haptics_max": 25, "haptics_gain": 3.0, "direct_max": 50,
-            "amp": 0.9, "headphone": False, "prefer_usb": True, "auto_pair_usb": False}
+            "amp": 0.9, "headphone": False, "prefer_usb": True, "auto_pair_usb": False, "speaker_volume": 255}
 EFFECTS = [
     ("Off", "off", []),
     ("Resistance", "feedback", [("Start position", 0, 9, 5), ("Strength", 0, 8, 5)]),
@@ -304,9 +304,9 @@ class Window(Adw.ApplicationWindow):
         self.route.set_selected(1 if self.conf["headphone"] else 0)
         self.route.connect("notify::selected", self.on_route)
         g.add(self.route)
-        vol = Adw.ActionRow(title="Volume", subtitle="Controller speaker is quiet; 200 is a good start")
+        vol = Adw.ActionRow(title="Volume", subtitle="Saved, and re-sent whenever the controller connects. The built-in speaker is quiet; 255 is a good start")
         self.vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 255, 5)
-        self.vol.set_value(200)
+        self.vol.set_value(self.conf.get("speaker_volume", 255))
         self.vol.set_hexpand(True)
         self.vol.set_size_request(220, -1)
         self.vol.set_valign(Gtk.Align.CENTER)
@@ -365,6 +365,8 @@ class Window(Adw.ApplicationWindow):
 
     def _send_volume(self, v):
         self._vol_timer = None
+        self.conf["speaker_volume"] = v
+        save_conf(self.conf)
         ctl("volume", str(v))
         return False
 

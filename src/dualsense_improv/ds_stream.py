@@ -84,6 +84,14 @@ def usb_audio_node():
     return None
 
 
+def apply_speaker_volume():
+    """Send the speaker volume saved in the config (0-255) to the pad; the pad forgets it when it powers off."""
+    vol = load_config().get("speaker_volume")
+    if isinstance(vol, int) and 0 <= vol <= 255:
+        r = subprocess.run(["dualsensectl", "volume", str(vol)], capture_output=True, timeout=10, check=False)
+        print(f"speaker volume {vol} " + ("sent" if r.returncode == 0 else f"failed (exit {r.returncode})"), flush=True)
+
+
 def usb_pcm_full():
     """The pad's USB audio class volume defaults to 80% (-20 dB), which makes the speaker very quiet: set it to 100%."""
     try:
@@ -208,7 +216,7 @@ def main():
     if a.send and not dev and not a.wait and not (a.usb and usb_present()):
         sys.exit("No Bluetooth DualSense hidraw node found.")
     fd = os.open(dev, os.O_WRONLY) if a.send and dev else None   # reopened later if the link comes and goes
-    usb_proc, usb_mode, mode_checked, usb_retry = None, False, 0.0, 0.0
+    usb_proc, usb_mode, mode_checked, usb_retry, last_link = None, False, 0.0, 0.0, None
     lib, enc = T.make_encoder()
     sos = butter(4, a.cutoff, btype="low", fs=48000, output="sos")
     zi = np.stack([sosfilt_zi(sos)] * 2, axis=-1) * 0.0
@@ -272,6 +280,10 @@ def main():
                         usb_proc.stdin.close()
                         usb_proc.terminate()
                         usb_proc = None
+                link = "usb" if usb_present() else T.find_bt_hidraw()      # pad (re)appeared: it forgets its volume at power-off
+                if link and link != last_link:
+                    apply_speaker_volume()
+                last_link = link
             blk = q.popleft() if q else None
             blk_d = None
             if blk is not None and a.sink4:

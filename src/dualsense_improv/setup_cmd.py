@@ -43,7 +43,7 @@ PW_FILES = {
                                                  pos="FL FR RL RR"),
 }
 DEFAULT_CONFIG = {"dim_after": 60, "off_after": 600, "haptics_max": 25, "haptics_gain": 3.0, "direct_max": 50,
-                  "amp": 0.9, "headphone": False}
+                  "amp": 0.9, "headphone": False, "speaker_volume": 255}
 
 
 class Runner:
