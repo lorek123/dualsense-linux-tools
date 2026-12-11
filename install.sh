@@ -79,10 +79,11 @@ gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
 from gi.repository import Gtk, Adw
 EOF
 "$PY" -c "import numpy, scipy" 2>/dev/null || { echo "  missing python modules: numpy, scipy"; missing+=(python3-numpy python3-scipy); }
-ldconfig -p 2>/dev/null | grep -q "libopus.so.0" || { echo "  missing library: libopus.so.0"; missing+=(libopus0); }
+# no `grep -q` here: with pipefail it SIGPIPEs ldconfig and reports the library missing although it is present
+[ -n "$(ldconfig -p 2>/dev/null | grep "libopus.so.0" || true)" ] || { echo "  missing library: libopus.so.0"; missing+=(libopus0); }
 if [ ${#missing[@]} -gt 0 ]; then
   uniq_missing="$(printf '%s\n' "${missing[@]}" | sort -u | tr '\n' ' ')"
-  echo "  Debian/Ubuntu packages needed: $uniq_missing"
+  echo "  packages needed (Debian/Ubuntu names; other distributions need the equivalents): $uniq_missing"
   if [ $DEPS = 1 ] && command -v apt-get >/dev/null; then
     # shellcheck disable=SC2086  # intentional word splitting: a list of package names
     run $SUDO apt-get install -y $uniq_missing
