@@ -1,3 +1,29 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dualsense-improv"
+version = "0.1.0"
+description = "DualSense on Linux: PS5-style USB pairing, Bluetooth audio and haptics, power saving, settings app"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy"]
+classifiers = ["Operating System :: POSIX :: Linux", "Topic :: System :: Hardware"]
+
+[project.optional-dependencies]
+gui = ["PyGObject"]   # needs GTK 4 + libadwaita from the distribution; with pipx use --system-site-packages instead
+
+[project.scripts]
+dualsense-improv = "dualsense_improv.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+dualsense_improv = ["data/*"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"

@@ -10,6 +10,16 @@ Report layouts come from community sources and were verified on this controller 
 > **Security note.** `install.sh --system` can install a small root helper (`/usr/local/libexec/dualsense-pair-helper`) plus a polkit rule/action so USB pairing needs no password. Any program running as your user can then call it and overwrite this adapter's DualSense pairing key. Skip `--system` for the pairing helper if you do not want that (pairing then asks for a password). The udev rule only gives your logged-in user access to the pad.
 
 ## Install
+**As a Python package (recommended, works on immutable distributions too):**
+```
+pipx install --system-site-packages .      # or: uv tool install --system-site-packages .   (system site packages give it GTK/libadwaita)
+dualsense-improv setup                      # dry run: shows what it would check, write and enable
+dualsense-improv setup --apply --system     # --system installs the udev rule and the pairing helper (root, once)
+```
+The package bundles numpy/scipy in its own environment; `libopus`, `dualsensectl` (https://github.com/nowrep/dualsensectl), PipeWire, BlueZ and, for the settings app, GTK 4 + libadwaita still come from your distribution. Services run the package's own Python, so nothing depends on this folder. `dualsense-improv --help` lists all tools (`gui`, `power`, `stream`, `pair`, `speaker-test`, ...); the old `python3 pair.py`-style wrappers in the repo root still work from a checkout.
+
+**From a checkout, without installing the package:** use `install.sh` as below (system Python with numpy/scipy; it runs the root-level wrappers in this folder).
+
 `./install.sh` is a dry run; `./install.sh --apply` checks dependencies, writes the user services (`ds-power`, `ds-stream`), the two PipeWire outputs, the app launcher and a default config, and enables the services. Options: `--autostart` (GUI in the tray at login), `--system` (udev rule and the passwordless pairing helper, needs root once), `--install-deps` (apt), `--no-services`; `./install.sh --uninstall --apply [--purge]` removes it. The tools run from this folder. Pair the controller separately with `pair.py`.
 
 ## Tools

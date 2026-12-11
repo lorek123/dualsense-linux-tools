@@ -19,13 +19,13 @@ jobs:
       - name: actionlint (workflow files)
         uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2
       - name: Python syntax (py_compile, isolated mode)
-        run: python3 -I -m compileall -q *.py speechtest/*.py
+        run: python3 -I -m compileall -q src tests *.py speechtest/*.py
       - name: Shell syntax
         run: bash -n install.sh
       - name: udev rules
-        run: udevadm verify 70-dualsense.rules
+        run: udevadm verify src/dualsense_improv/data/70-dualsense.rules
       - name: polkit policy is well-formed XML
-        run: python3 -c "import xml.dom.minidom as m; m.parse('local.dualsense.pair.policy')"
+        run: python3 -c "import xml.dom.minidom as m; m.parse('src/dualsense_improv/data/local.dualsense.pair.policy')"
       - name: codespell
         run: pipx run codespell
   secrets:
@@ -43,3 +43,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: unit tests
         run: python3 -m unittest discover -s tests -v
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: build the wheel and smoke-test it in a clean venv
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q build
+          /tmp/venv/bin/python -m build --wheel --outdir /tmp/dist .
+          python3 -m venv /tmp/clean
+          /tmp/clean/bin/pip install -q /tmp/dist/*.whl
+          /tmp/clean/bin/dualsense-improv --version
+          /tmp/clean/bin/dualsense-improv setup | head -20

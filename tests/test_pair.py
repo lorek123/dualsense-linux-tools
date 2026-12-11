@@ -7,10 +7,11 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "src", "dualsense_improv")
 
 
 def load(name, fname):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, fname))
+    spec = importlib.util.spec_from_file_location(name, os.path.join(SRC, fname))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -31,7 +32,7 @@ class MarkerTest(unittest.TestCase):
 
 class HelperTest(unittest.TestCase):
     def run_helper(self, args, stdin=b""):
-        return subprocess.run([sys.executable, "-I", os.path.join(ROOT, "pair-helper.py"), *args],
+        return subprocess.run([sys.executable, "-I", os.path.join(SRC, "data", "dualsense-pair-helper"), *args],
                               input=stdin, capture_output=True)
 
     def test_rejects_bad_macs(self):
@@ -46,3 +47,22 @@ class HelperTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CliTest(unittest.TestCase):
+    def run_cli(self, *args, env=None):
+        e = {**os.environ, "PYTHONPATH": os.path.join(ROOT, "src"), **(env or {})}
+        return subprocess.run([sys.executable, "-m", "dualsense_improv", *args], capture_output=True, text=True, env=e)
+
+    def test_help_lists_commands(self):
+        r = self.run_cli("--help")
+        self.assertEqual(r.returncode, 0)
+        for cmd in ("gui", "power", "stream", "pair", "setup"):
+            self.assertIn(cmd, r.stdout)
+
+    def test_setup_dry_run_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_cli("setup", env={"XDG_CONFIG_HOME": d + "/c", "XDG_DATA_HOME": d + "/d"})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("DRY RUN", r.stdout)
+            self.assertFalse(os.path.exists(d + "/c"))

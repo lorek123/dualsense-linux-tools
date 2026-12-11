@@ -1,0 +1,252 @@
+"""dualsense-improv setup: install or remove the user services, PipeWire outputs and launcher.
+
+Dry run by default (prints what it would check, write and enable); add --apply to do it.
+Standard library only, so it runs before numpy/scipy are installed and can tell you what is missing.
+"""
+import argparse
+import ctypes.util
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from .paths import DATA_DIR, launcher
+
+CONF = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+DATA = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+UNITS = os.path.join(CONF, "systemd", "user")
+PWCONF = os.path.join(CONF, "pipewire", "pipewire.conf.d")
+APPCONF = os.path.join(CONF, "dualsense-improv")
+SERVICES = ("ds-power.service", "ds-stream.service")
+HELPER = "/usr/local/libexec/dualsense-pair-helper"
+
+SINK = """# Virtual output "{desc}": apps play here, ds_stream sends it to the pad.
+context.objects = [
+    {{ factory = adapter
+      args = {{
+          factory.name     = support.null-audio-sink
+          node.name        = {name}
+          node.description = "{desc}"
+          media.class      = Audio/Sink
+          audio.position   = [ {pos} ]
+          monitor.channel-volumes = true
+      }}
+    }}
+]
+"""
+PW_FILES = {
+    "51-dualsense-bt-sink.conf": SINK.format(name="dualsense_bt", desc="DualSense (Bluetooth)", pos="FL FR"),
+    "52-dualsense-bt-4ch-sink.conf": SINK.format(name="dualsense_bt_4ch", desc="DualSense (Bluetooth) haptics 4ch",
+                                                 pos="FL FR RL RR"),
+}
+DEFAULT_CONFIG = {"dim_after": 60, "off_after": 600, "haptics_max": 25, "haptics_gain": 3.0, "direct_max": 50,
+                  "amp": 0.9, "headphone": False}
+
+
+class Runner:
+    def __init__(self, apply):
+        self.apply = apply
+
+    def run(self, *cmd, check=True):
+        print("  $", *cmd)
+        if self.apply:
+            r = subprocess.run(cmd)
+            if check and r.returncode:
+                sys.exit(f"command failed ({r.returncode}): {cmd[0]}")
+            return r.returncode == 0
+        return True
+
+    def put(self, path, text, mode=0o644):
+        print("  write", path)
+        if self.apply:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+            os.chmod(path, mode)
+
+    def remove(self, path):
+        if os.path.exists(path):
+            print("  remove", path)
+            if self.apply:
+                os.remove(path)
+
+
+def have_session():
+    """A user manager exists AND reads units from the folder we write to (a sandbox XDG dir must not touch real services)."""
+    if not os.environ.get("XDG_RUNTIME_DIR") or not shutil.which("systemctl"):
+        return False
+    if subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True).returncode:
+        return False
+    out = subprocess.run(["systemctl", "--user", "show", "-p", "UnitPath", "--value"], capture_output=True, text=True).stdout
+    return UNITS in out.split()
+
+
+def check_dependencies():
+    """Returns (required_missing, optional_missing) as human-readable lists."""
+    req, opt = [], []
+    for cmd, why in (("dualsensectl", "lightbar, LEDs, triggers (https://github.com/nowrep/dualsensectl)"),
+                     ("pw-cat", "PipeWire tools"), ("pw-cli", "PipeWire tools"), ("wpctl", "WirePlumber"),
+                     ("bluetoothctl", "BlueZ"), ("systemctl", "systemd")):
+        if not shutil.which(cmd):
+            req.append(f"command {cmd}: {why}")
+    for mod in ("numpy", "scipy"):
+        if importlib.util.find_spec(mod) is None:
+            req.append(f"python module {mod} (for {sys.executable})")
+    if not ctypes.util.find_library("opus"):
+        req.append("library libopus.so.0 (Opus codec)")
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw, Gtk  # noqa: F401
+    except (ImportError, ValueError):
+        opt.append("PyGObject with GTK 4 and libadwaita (only the settings app needs it)")
+    return req, opt
+
+
+def unit_text(desc, sub, args):
+    env = ""
+    cmd = launcher(sub)
+    if cmd.startswith("env "):                       # source checkout: systemd wants Environment=, not env(1)
+        parts = cmd.split(" ", 2)
+        env, cmd = f"Environment={parts[1]}\n", parts[2]
+    return f"[Unit]\nDescription={desc}\n\n[Service]\n{env}ExecStart={cmd} {args}\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
+
+
+def desktop_entry(hidden):
+    return ("[Desktop Entry]\nType=Application\nName=DualSense Control\nComment=DualSense controller settings\n"
+            f"Exec={launcher('gui')}{' --hidden' if hidden else ''}\nIcon=input-gaming-symbolic\n"
+            "Categories=Settings;HardwareSettings;GTK;\nTerminal=false\nStartupWMClass=local.dualsense.Control\n"
+            "X-GNOME-UsesNotifications=true\n")
+
+
+def read_only(path):
+    out = subprocess.run(["findmnt", "-no", "OPTIONS", "-T", path], capture_output=True, text=True).stdout
+    return "ro" in out.strip().replace("\n", ",").split(",")
+
+
+def install_system(r):
+    """udev rule, pairing helper and polkit rule/action: needs root once."""
+    priv = shutil.which("pkexec") or shutil.which("sudo")
+    if not priv:
+        sys.exit("--system needs pkexec or sudo")
+    print("-- udev rule (hidraw access for your user, needs root)")
+    r.run(priv, "install", "-m", "0644", os.path.join(DATA_DIR, "70-dualsense.rules"), "/etc/udev/rules.d/70-dualsense.rules")
+    r.run(priv, "udevadm", "control", "--reload")
+    r.run(priv, "udevadm", "trigger", "--subsystem-match=hidraw")
+    print("-- pairing helper (USB pairing and auto-pair install the BlueZ pairing without a password prompt)")
+    r.run(priv, "install", "-D", "-m", "0755", "-o", "root", "-g", "root",
+          os.path.join(DATA_DIR, "dualsense-pair-helper"), HELPER)
+    actions = "/usr/share/polkit-1/actions"
+    if not read_only(actions):
+        r.run(priv, "install", "-m", "0644", "-o", "root", "-g", "root",
+              os.path.join(DATA_DIR, "local.dualsense.pair.policy"), actions + "/local.dualsense.pair.policy")
+    elif os.path.isdir("/etc/polkit-1/rules.d"):    # immutable /usr (Bazzite, Silverblue): a rules file instead of an action
+        user = os.environ.get("USER") or os.getlogin()
+        print(f"   /usr is read-only: using a polkit rule for user {user} instead of an action file")
+        rule = ('polkit.addRule(function(action, subject) {\n'
+                f'  if (action.id == "org.freedesktop.policykit.exec" && action.lookup("program") == "{HELPER}"\n'
+                f'      && subject.user == "{user}" && subject.local) return polkit.Result.YES;\n'
+                '});\n')
+        with tempfile.NamedTemporaryFile("w", suffix=".rules", delete=False) as t:
+            t.write(rule)
+        try:
+            r.run(priv, "install", "-m", "0644", "-o", "root", "-g", "root", t.name,
+                  "/etc/polkit-1/rules.d/49-dualsense-pair.rules")
+        finally:
+            os.remove(t.name)
+
+
+def uninstall(r, purge):
+    if have_session():
+        r.run("systemctl", "--user", "disable", "--now", *SERVICES, check=False)
+    for f in [os.path.join(UNITS, s) for s in SERVICES] + [os.path.join(PWCONF, n) for n in PW_FILES] + [
+            os.path.join(DATA, "applications", "local.dualsense.Control.desktop"),
+            os.path.join(CONF, "autostart", "dualsense-control.desktop")]:
+        r.remove(f)
+    if have_session():
+        r.run("systemctl", "--user", "daemon-reload")
+    if purge and os.path.isdir(APPCONF):
+        print("  remove", APPCONF)
+        if r.apply:
+            shutil.rmtree(APPCONF)
+    print(f"Left in place: /etc/udev/rules.d/70-dualsense.rules and {HELPER} (remove them yourself if wanted), BlueZ pairing.")
+    print("The virtual outputs disappear at the next PipeWire restart or login.")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="dualsense-improv setup", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--apply", action="store_true", help="really do it (default: dry run)")
+    ap.add_argument("--no-services", action="store_true", help="write files but do not enable/start the services")
+    ap.add_argument("--autostart", action="store_true", help="start the settings app in the tray at login")
+    ap.add_argument("--system", action="store_true", help="install the udev rule and pairing helper (root, once)")
+    ap.add_argument("--ignore-missing", action="store_true", help="continue although required dependencies are missing")
+    ap.add_argument("--uninstall", action="store_true")
+    ap.add_argument("--purge", action="store_true", help="with --uninstall: also delete ~/.config/dualsense-improv")
+    a = ap.parse_args()
+    r = Runner(a.apply)
+    print("== APPLYING changes ==" if a.apply else "== DRY RUN: nothing is changed (add --apply) ==")
+    if a.uninstall:
+        uninstall(r, a.purge)
+        return 0
+
+    print("-- checking dependencies")
+    req, opt = check_dependencies()
+    for m in req:
+        print("  missing:", m)
+    for m in opt:
+        print("  optional, missing:", m)
+    if req:
+        print("  Install these with your distribution's package manager (names differ per distribution).")
+        if a.apply and not a.ignore_missing:
+            print("Refusing to install with missing dependencies (override with --ignore-missing).")
+            return 1
+    else:
+        print("  all required dependencies present")
+
+    if a.system:
+        install_system(r)
+    elif not os.path.exists("/etc/udev/rules.d/70-dualsense.rules"):
+        print("-- note: no udev rule installed; hidraw needs root without it. Re-run with --system.")
+
+    print("-- user services")
+    r.put(os.path.join(UNITS, "ds-power.service"),
+          unit_text("DualSense idle power saving and mute-button LED", "power", "--run"))
+    r.put(os.path.join(UNITS, "ds-stream.service"),
+          unit_text("Stream audio played to the DualSense outputs to the pad's speaker and haptics", "stream",
+                    "--send --wait --sink --sink4"))
+    print("-- PipeWire outputs (created at runtime by the stream service too; the files make them permanent at next login)")
+    for name, text in PW_FILES.items():
+        r.put(os.path.join(PWCONF, name), text)
+    print("-- app launcher and default settings")
+    r.put(os.path.join(DATA, "applications", "local.dualsense.Control.desktop"), desktop_entry(False))
+    if a.autostart:
+        r.put(os.path.join(CONF, "autostart", "dualsense-control.desktop"), desktop_entry(True))
+    cfg = os.path.join(APPCONF, "config.json")
+    if os.path.exists(cfg):
+        print("  keep existing", cfg)
+    else:
+        r.put(cfg, json.dumps(DEFAULT_CONFIG, indent=1) + "\n")
+
+    if not a.no_services:
+        print("-- enable services")
+        if have_session():
+            r.run("systemctl", "--user", "daemon-reload")
+            r.run("systemctl", "--user", "enable", "--now", *SERVICES)
+        else:
+            print("  no systemd user session here: run 'systemctl --user enable --now ds-power ds-stream' after login")
+    print("\nDone. Next steps:\n"
+          "  * Pair a controller to this PC with the pad on USB: dualsense-improv pair (dry run), then --install\n"
+          "  * Open \"DualSense Control\" from the app grid, or: dualsense-improv gui\n"
+          "  * Pick \"DualSense (Bluetooth)\" or \"DualSense (Bluetooth) haptics 4ch\" as an audio output.\n"
+          "  * Speaker route and volume: dualsensectl speaker internal; dualsensectl volume 200")
+    if not a.apply:
+        print("(dry run only: add --apply to do it)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

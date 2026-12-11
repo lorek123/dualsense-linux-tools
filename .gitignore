@@ -11,3 +11,6 @@ staged/
 config.json
 *.wav
 *.bin
+build/
+dist/
+*.egg-info/
