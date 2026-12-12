@@ -174,6 +174,26 @@ brightness; player LEDs (**needs the `instant` argument**); mic LED. Findings:
 
 **Dangerous, do not guess near these:** Erase Device Info `01 0D` (one byte from Read Device Info `01 0C`), Reset `01 01`, Set BT Address `09 01`, Set bonding `01 0E`, NVS Unlock `03 02`, power charge on/off `02 02`/`02 03`, Set DFU mode and the secure-boot-loader commands (report `0xA0`, said to be ineffective on retail pads), and all Venom/Spider/Bluetooth patch commands (firmware patching).
 
+## 7c. Motion sensors
+
+The kernel driver exposes them as a separate "Motion Sensors" input device (which also registers as an extra `js` joystick node). Measured by reading raw counts from the input report (Bluetooth `0x31`, state reports only: gyro at byte 17, accelerometer at 23, sensor timestamp at 29; USB `0x01`: 16, 22, 28), one pad lying still on a table. Units use the calibration report `0x05` with the kernel's formulas (checked against `hid-playstation.c`): gyro = raw x speed_2x / (|plus-bias|+|minus-bias|), **no bias subtraction** (as the kernel does); accelerometer = (raw - bias) x 16384 / range, in g. This pad: gyro bias (0, -2, 6) counts, speed 540/540 (about 16 counts per deg/s), accel plus/minus x 8201/-8148, y 7838/-8529, z 8319/-8044.
+
+| | Bluetooth idle | Bluetooth, speaker tone playing | USB idle |
+|---|---|---|---|
+| sensor timestamp step | 1.25 ms | 1.25 ms | 4.05 ms |
+| reports per second | about 780-790 | about 696 | 250 |
+| arrival interval mean (worst) | 1.27 ms (15 ms) | 1.44 ms (16 ms) | n/a |
+| gyro noise sd, deg/s | 0.09-0.13 | about 0.09-0.12 (raw counts 1.5-2.0) | 0.06 |
+| gyro mean, deg/s (x, y, z) | -0.04, -0.19, +0.28 | same (raw counts unchanged) | -0.04, -0.17, +0.28 |
+| accelerometer noise sd, raw counts | 15-19 | 55-123 | not measured |
+| acceleration magnitude, g | 1.053 (sd 0.003) | not measured | 1.053 (sd 0.001-0.002) |
+
+* Repeats: 3 + 2 Bluetooth runs and 2 USB runs of 10 s each agreed to the third decimal on the same pad.
+* The pad samples about 3x faster over Bluetooth (1.25 ms step) than over USB (4 ms step), and the noise per sample is correspondingly higher over Bluetooth. The reason for the different rate is not known.
+* With the Bluetooth speaker playing, fewer of the reports reach the host (696 vs 785 Hz; the pad's own timestamp step is unchanged), gyro noise and bias do not change, and the accelerometer sees the speaker's vibration. Haptics were silent in that test and would probably add more. The cause of the lower rate is inferred.
+* **Open:** the acceleration magnitude is 1.053 g, 5% above 1 g, identical over both transports, so it comes from the pad's calibration data, not the link. The y axis "+1 g" reference (7838) is below what the pad reads at rest (about 8172 raw). The cause is not known (temperature drift, a loose calibration, or a misreading of the fields; the formulas themselves match the kernel).
+* **Not tested:** other pads, a second firmware, moving the pad (only rest was measured), and the `0x90`/`0x91` gyro-offset commands from the psdevwiki table. They were deliberately not sent (they would write a calibration into the pad); the one read-only attempt, a GET of `0x91` over USB, returned EPIPE (not declared in the USB descriptor).
+
 ## 8. Phantom input while the Bluetooth mic is on (kernel bug)
 
 `hid-playstation` accepts any 78-byte `0x31` report with a valid CRC and parses it as gamepad state. Mic frames
