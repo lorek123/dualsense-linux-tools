@@ -56,6 +56,8 @@ The link key is a secret: it is never printed or logged, and the staged copy is 
 
 ---
 
+**Several hosts (report 0x0B).** `0x0B` (GET, 64 B) is the pad's host table: `[0B][pad MAC LE ×6][class 08 25 00]` then four 7-byte entries `[rank][host MAC LE ×6]` (rank 0 = most recently used; the pad tries hosts in rank order). Seen on one pad: four slots in use (the other project documents three). Writing `0x0A` for a host that is already in the table updated that host's slot in place and moved it to rank 0; the other hosts stayed, and the new key worked over Bluetooth. The same MAC can also appear twice with different keys (here the second Bazzite PC entry, probably from a Bluetooth bonding made by the pad itself; cause not confirmed). Not tested: what happens when a fifth distinct host is written, and whether the older hosts' keys still work after their slot is moved (the Bazzite PC was offline). Layout from eddeeh/dualsense-ps5-mitm `PROTOCOL.md`, confirmed by reading one pad.
+
 ## 3. Bluetooth input report 0x31 (78 bytes)
 
 ```
@@ -143,6 +145,21 @@ brightness; player LEDs (**needs the `instant` argument**); mic LED. Findings:
 * Steam or another program can overwrite these output reports (**not tested**: Steam is not installed here).
 
 ---
+
+## 7b. Firmware info and the command channel
+
+**Firmware info is feature report `0x20`** (GET, 64 B), not part of the command channel. Read over Bluetooth with `dualsensectl info` on this pad (firmware 110002a): hardware 514, build date Jul 4 2025 10:10:32, firmware type 3, fw version fields 65592 / 131082 / 6, software series 4, update version 0630. Read-only and safe.
+
+**Command channel (`0x80` SET / `0x81` GET), untested here.** Every command is `[0x80][DeviceID][ActionID][params]`; the answer comes on `0x81` with the same device and action (shape seen by eddeeh/dualsense-ps5-mitm, ids from the community table on psdevwiki, "DualSense HID Commands"). We **sent nothing** on this channel. Not known: the exact report length, and over Bluetooth the CRC seed for these reports.
+
+| Looks read-only | Device/Action |
+|---|---|
+| Get MCU unique ID | `01 09` |
+| Read PCBAID | `01 04` |
+| Read patch info | `09 0D` |
+| NVS lock status | `03 03` (0 unlocked, 1 locked) |
+
+**Dangerous, do not guess near these:** Erase Device Info `01 0D` (one byte from Read Device Info `01 0C`), Reset `01 01`, Set BT Address `09 01`, Set bonding `01 0E`, NVS Unlock `03 02`, power charge on/off `02 02`/`02 03`, Set DFU mode and the secure-boot-loader commands (report `0xA0`, said to be ineffective on retail pads), and all Venom/Spider/Bluetooth patch commands (firmware patching).
 
 ## 8. Phantom input while the Bluetooth mic is on (kernel bug)
 
