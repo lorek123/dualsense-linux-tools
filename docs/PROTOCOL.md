@@ -56,7 +56,19 @@ The link key is a secret: it is never printed or logged, and the staged copy is 
 
 ---
 
-**Several hosts (report 0x0B).** `0x0B` (GET, 64 B) is the pad's host table: `[0B][pad MAC LE ×6][class 08 25 00]` then four 7-byte entries `[rank][host MAC LE ×6]` (rank 0 = most recently used; the pad tries hosts in rank order). Seen on one pad: four slots in use (the other project documents three). Writing `0x0A` for a host that is already in the table updated that host's slot in place and moved it to rank 0; the other hosts stayed, and the new key worked over Bluetooth. The same MAC can also appear twice with different keys (here the second Bazzite PC entry, probably from a Bluetooth bonding made by the pad itself; cause not confirmed). Not tested: what happens when a fifth distinct host is written, and whether the older hosts' keys still work after their slot is moved (the Bazzite PC was offline). Layout from eddeeh/dualsense-ps5-mitm `PROTOCOL.md`, confirmed by reading one pad. `0x0B` is not declared in the USB descriptor, yet the pad answers it.
+**Several hosts (report 0x0B).** `0x0B` (GET, 42 B over USB) is the pad's host table: `[0B][pad MAC LE ×6][class 08 25 00]` then four 7-byte entries `[rank][host MAC LE ×6]` then 4 bytes that read all zero over USB (probably the CRC slot used over Bluetooth) (rank 0 = most recently used; the pad tries hosts in rank order). Seen on one pad: four slots in use (the other project documents three). Writing `0x0A` for a host that is already in the table updated that host's slot in place and moved it to rank 0; the other hosts stayed, and the new key worked over Bluetooth. The same MAC can also appear twice with different keys (here the second Bazzite PC entry, probably from a Bluetooth bonding made by the pad itself; cause not confirmed). Not tested: what happens when a fifth distinct host is written, and whether the older hosts' keys still work after their slot is moved (the Bazzite PC was offline). Layout from eddeeh/dualsense-ps5-mitm `PROTOCOL.md`, confirmed by reading one pad. `0x0B` is not declared in the USB descriptor, yet the pad answers it.
+
+**Feature reports read over USB (one pad, firmware 110002a; sizes include the id byte).** Only harmless ones were read; `0x80-0x85`, `0xA0`, `0xE0` and `0xF0-0xF5` (command channel, DFU, authentication) were deliberately not touched.
+
+| Report | Descriptor size | Result |
+|---|---|---|
+| `0x05` calibration | 41 | read 41 B |
+| `0x09` pairing info | 20 | read 20 B |
+| `0x20` firmware info | 64 | read 64 B |
+| `0x22` | 64 | read 64 B (purpose not identified) |
+| `0x08` | 48 | EPIPE (write only) |
+| `0x21` | 5 | EPIPE (declared, not readable) |
+| `0x0B` host table | not declared | read 42 B |
 
 ## 3. Bluetooth input report 0x31 (78 bytes)
 
