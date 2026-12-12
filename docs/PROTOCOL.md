@@ -34,7 +34,7 @@ Feature reports on the USB hidraw node (`HID_ID=0003:0000054C:00000CE6`), throug
 | Report | Direction | Size | Content |
 |---|---|---|---|
 | `0x09` | GET | 20 B | `[09][pad MAC, little endian ×6][class 08 25 00][paired host MAC, LE ×6][pad]` |
-| `0x0A` | SET (write only; a read returns EPIPE) | 23 B | `[0A][host (adapter) address LE ×6][16-byte link key]` |
+| `0x0A` | SET (write only; a read returns EPIPE) | 27 B | `[0A][host (adapter) address LE ×6][16-byte link key][4 bytes, unknown, sent as 0]` (USB descriptor, published in [nondebug/dualsense](https://github.com/nondebug/dualsense): 26 payload bytes, so 27 with the id; a 23-byte write also worked and both connected over Bluetooth; [WizGery/ps5-mediatek-fixes](https://github.com/WizGery/ps5-mediatek-fixes) also writes 27) |
 | `0x08` | SET | | `[1]`: `0x01` pair / `0x02` unpair. **Not used**: over Bluetooth it can disconnect the pad. |
 
 Procedure (`pair.py --apply`): read `0x09` (back up the previous host), generate 16 random bytes as the link key,
@@ -56,7 +56,7 @@ The link key is a secret: it is never printed or logged, and the staged copy is 
 
 ---
 
-**Several hosts (report 0x0B).** `0x0B` (GET, 64 B) is the pad's host table: `[0B][pad MAC LE ×6][class 08 25 00]` then four 7-byte entries `[rank][host MAC LE ×6]` (rank 0 = most recently used; the pad tries hosts in rank order). Seen on one pad: four slots in use (the other project documents three). Writing `0x0A` for a host that is already in the table updated that host's slot in place and moved it to rank 0; the other hosts stayed, and the new key worked over Bluetooth. The same MAC can also appear twice with different keys (here the second Bazzite PC entry, probably from a Bluetooth bonding made by the pad itself; cause not confirmed). Not tested: what happens when a fifth distinct host is written, and whether the older hosts' keys still work after their slot is moved (the Bazzite PC was offline). Layout from eddeeh/dualsense-ps5-mitm `PROTOCOL.md`, confirmed by reading one pad.
+**Several hosts (report 0x0B).** `0x0B` (GET, 64 B) is the pad's host table: `[0B][pad MAC LE ×6][class 08 25 00]` then four 7-byte entries `[rank][host MAC LE ×6]` (rank 0 = most recently used; the pad tries hosts in rank order). Seen on one pad: four slots in use (the other project documents three). Writing `0x0A` for a host that is already in the table updated that host's slot in place and moved it to rank 0; the other hosts stayed, and the new key worked over Bluetooth. The same MAC can also appear twice with different keys (here the second Bazzite PC entry, probably from a Bluetooth bonding made by the pad itself; cause not confirmed). Not tested: what happens when a fifth distinct host is written, and whether the older hosts' keys still work after their slot is moved (the Bazzite PC was offline). Layout from eddeeh/dualsense-ps5-mitm `PROTOCOL.md`, confirmed by reading one pad. `0x0B` is not declared in the USB descriptor, yet the pad answers it.
 
 ## 3. Bluetooth input report 0x31 (78 bytes)
 

@@ -8,7 +8,7 @@ and shows what would be written. With --apply it writes feature report 0x0A
 root; see the printed command.
 
 Layout (see README notes): report 0x0A = [0x0A][adapter addr, little-endian 6]
-[link key 16] (23 bytes over USB, no CRC). Report 0x09 = [0x09][pad addr 6 LE]
+[link key 16] (27 bytes over USB incl. 4 trailing zero bytes, no CRC). Report 0x09 = [0x09][pad addr 6 LE]
 [class 3][current host addr 6 LE].
 """
 import argparse, fcntl, glob, json, os, subprocess, sys, time
@@ -119,7 +119,7 @@ def main():
     print(f"backup       {backup}")
 
     key = os.urandom(16)
-    rep = bytearray(23)
+    rep = bytearray(27)   # the USB descriptor declares 26 payload bytes; the last 4 are unknown, sent as zero
     rep[0] = 0x0A
     rep[1:7] = bytes(reversed(bytes.fromhex(adapter.replace(":", ""))))
     rep[7:23] = key
