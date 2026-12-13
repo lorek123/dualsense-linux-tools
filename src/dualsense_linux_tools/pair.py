@@ -20,15 +20,24 @@ def ioc(n, nr):  # HIDIOCSFEATURE = 0x06, HIDIOCGFEATURE = 0x07
     return (3 << 30) | (n << 16) | (ord("H") << 8) | nr
 
 
-def find_usb_hidraw():
+def find_usb_hidraw(want=None):
+    found = []
     for p in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
         try:
             u = open(p + "/device/uevent").read()
         except OSError:
             continue
         if f"HID_ID=0003:0000{VID}:0000{PID}" in u:
-            return "/dev/" + os.path.basename(p)
-    sys.exit("No USB DualSense (054c:0ce6) found. Plug it in with a cable.")
+            found.append("/dev/" + os.path.basename(p))
+    if not found:
+        sys.exit("No USB DualSense (054c:0ce6) found. Plug it in with a cable.")
+    if want:
+        if want not in found:
+            sys.exit(f"{want} is not a USB DualSense hidraw node (found: {', '.join(found)})")
+        return want
+    if len(found) > 1:
+        sys.exit("Several USB DualSenses are attached; pairing writes to a pad, so choose one with --device: " + ", ".join(found))
+    return found[0]
 
 
 def mac(b):  # little-endian wire bytes -> printable
@@ -86,13 +95,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="actually write to the controller")
     ap.add_argument("--force", action="store_true", help="re-pair with a fresh key even if the pad already reports this adapter as host")
+    ap.add_argument("--device", help="hidraw node of the USB pad to pair (needed when several pads are on cables)")
     ap.add_argument("--install", action="store_true",
                     help="with --apply: also install the BlueZ pairing file with pkexec and delete the staged copy (used by ds_power auto-pairing)")
     a = ap.parse_args()
     if a.install:
         a.apply = True
 
-    dev = find_usb_hidraw()
+    dev = find_usb_hidraw(a.device)
     fd = os.open(dev, os.O_RDWR)
     info = bytearray(20)
     info[0] = 0x09

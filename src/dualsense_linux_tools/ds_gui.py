@@ -72,7 +72,7 @@ def ctl(*args, mac=None, then=None):
 
 def read_state(mac, pads):
     """Cheap snapshot of the selected pad and the services (runs in a worker thread)."""
-    bt, usb = mac in DP.bt_pads(), bool(mac) and DP.usb_mac() == mac
+    bt, usb = mac in DP.bt_pads(), bool(mac) and mac in DP.usb_pads()
     st = {"connected": bool(pads), "pads": pads, "mac": mac, "bt": bt, "usb": usb, "battery": None, "charging": None,
           "power": False, "stream": False, "muted": False}
     if mac:

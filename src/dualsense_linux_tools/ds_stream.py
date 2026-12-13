@@ -10,7 +10,7 @@ Route/volume are separate: dualsensectl speaker internal|headphone; dualsensectl
 Default is a dry run (encodes, does not write). --send writes to the Bluetooth hidraw node.
 --wav FILE uses a WAV file as the source instead of PipeWire (testing). Stop with Ctrl-C.
 """
-import argparse, collections, glob, os, re, signal, subprocess, sys, threading, time, wave
+import argparse, collections, os, re, signal, subprocess, sys, threading, time, wave
 import numpy as np
 from math import gcd
 from scipy.signal import butter, sosfilt, sosfilt_zi, resample_poly
@@ -51,16 +51,16 @@ def ensure_sink(name=SINK, desc="DualSense (Bluetooth)", position="FL FR"):
 
 
 def usb_present(mac=None):
-    """USB DualSense attached (with `mac`: that particular pad is the one on the cable)."""
+    """USB DualSense attached (with `mac`: that particular pad is the one on a cable)."""
     if mac:
-        return DP.usb_mac() == mac
-    for d in glob.glob("/sys/bus/usb/devices/*"):
-        try:
-            if open(d + "/idVendor").read().strip() == "054c" and open(d + "/idProduct").read().strip() == "0ce6":
-                return True
-        except OSError:
-            pass
-    return False
+        return mac in DP.usb_pads()
+    return bool(DP.usb_devices())
+
+
+def pad_card(mac):
+    """ALSA card number of the pad's USB sound card (None: unknown, or no `mac`)."""
+    d = DP.usb_pads().get(mac) if mac else None
+    return DP.usb_alsa_card(d) if d else None
 
 
 def pad_sinks(mac):
@@ -92,10 +92,10 @@ def run_all(argv):
     children, stop = {}, threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
-    remove_sinks({DP.pad_tag(m) for m in set(DP.bt_pads()) | ({DP.usb_mac()} - {None})})   # leftovers of pads that are gone
+    remove_sinks({DP.pad_tag(m) for m in DP.connected_pads()})   # leftovers of pads that are gone
     try:
         while not stop.is_set():
-            pads = set(DP.bt_pads()) | ({DP.usb_mac()} - {None})
+            pads = set(DP.connected_pads())
             if any(p.poll() is not None and m not in pads for m, p in children.items()):
                 remove_sinks({DP.pad_tag(m) for m in pads})
                 children = {m: p for m, p in children.items() if p.poll() is None or m in pads}
@@ -119,8 +119,9 @@ def run_all(argv):
                 p.kill()
 
 
-def usb_audio_node():
-    """PipeWire node name of the controller's 4-channel USB output (switches the card to Pro Audio if needed)."""
+def usb_audio_node(card=None):
+    """PipeWire node name of the controller's 4-channel USB output (switches the card to Pro Audio if needed).
+    With several pads on cables `card` (ALSA card number) selects the pad's own sound card."""
     import json
     try:
         objs = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout)
@@ -129,12 +130,14 @@ def usb_audio_node():
     for o in objs:
         if o.get("type") == "PipeWire:Interface:Node":
             p = o.get("info", {}).get("props", {})
-            if p.get("node.name", "").startswith("alsa_output.usb-Sony") and "pro-output" in p.get("node.name", ""):
+            if p.get("node.name", "").startswith("alsa_output.usb-Sony") and "pro-output" in p.get("node.name", "") \
+                    and (card is None or p.get("alsa.card") == card):
                 return p["node.name"]
     for o in objs:                                           # card present but not in Pro Audio: switch it
         if o.get("type") == "PipeWire:Interface:Device":
             p = o.get("info", {}).get("props", {})
-            if "DualSense" in p.get("device.description", "") and p.get("device.api") == "alsa":
+            if "DualSense" in p.get("device.description", "") and p.get("device.api") == "alsa" \
+                    and (card is None or p.get("alsa.card") == card):
                 for prof in o.get("info", {}).get("params", {}).get("EnumProfile", []):
                     if prof.get("name") == "pro-audio":
                         subprocess.run(["wpctl", "set-profile", str(o["id"]), str(prof["index"])], capture_output=True)
@@ -153,11 +156,11 @@ def apply_speaker_volume(mac=None):
         print(f"speaker volume {vol} " + ("sent" if r.returncode == 0 else f"failed (exit {r.returncode})"), flush=True)
 
 
-def usb_pcm_full():
+def usb_pcm_full(card=None):
     """The pad's USB audio class volume defaults to 80% (-20 dB), which makes the speaker very quiet: set it to 100%."""
     try:
         for line in open("/proc/asound/cards"):
-            if "USB-Audio - DualSense" in line:
+            if "USB-Audio - DualSense" in line and (card is None or line.split()[0] == str(card)):
                 card = line.split()[0]
                 subprocess.run(["amixer", "-c", card, "sset", "PCM", "100%"], capture_output=True, timeout=5)
                 print(f"USB audio hardware volume set to 100% (card {card})", flush=True)
@@ -349,7 +352,8 @@ def main():
                     usb_mode = want
                     print("output: " + ("USB cable" if usb_mode else "Bluetooth"), flush=True)
                     if usb_mode:
-                        usb_pcm_full()
+                        usb_pcm_full(pad_card(mac))
+                        usb_audio_node(pad_card(mac))                # switches the card to Pro Audio now, not at the first sound
                     if not usb_mode and usb_proc:
                         usb_proc.stdin.close()
                         usb_proc.terminate()
@@ -388,7 +392,7 @@ def main():
             cur, cur_d = pending, pend_d
             if usb_mode:                                             # --- USB path: 4-channel audio into the pad's sound card
                 if usb_proc is None and time.monotonic() > usb_retry:
-                    node = usb_audio_node()
+                    node = usb_audio_node(pad_card(mac))
                     if node:
                         usb_proc = subprocess.Popen(
                             ["pw-cat", "--playback", "--raw", "--format", "s16", "--rate", "48000", "--channels", "4",

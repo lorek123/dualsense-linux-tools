@@ -9,7 +9,7 @@ buttons, triggers and sticks moved past the threshold count as activity.
   idle > --off-after     : dualsensectl power-off (press PS to wake)
 Dry-run by default; pass --run to act. --off-after 0 disables power-off.
 """
-import argparse, glob, os, select, subprocess, sys, threading, time
+import argparse, ctypes, glob, os, select, subprocess, sys, threading, time
 
 STICK = (2, 3, 4, 5)       # LX LY RX RY in the 0x31 report (byte 1 is a rolling counter)
 BUTTONS = (9, 10, 11)      # dpad/face, shoulders/sticks, PS/touchpad/mute
@@ -65,115 +65,233 @@ def pad_label(mac):
 
 def connected_pads():
     """Addresses (lower case) of every connected pad, Bluetooth or cable, sorted."""
-    return sorted(set(bt_pads()) | ({usb_mac()} - {None}))
+    return sorted(set(bt_pads()) | set(usb_pads()))
 
 
-def usb_device():
-    """sysfs dir of the USB DualSense if the cable is attached."""
-    for d in glob.glob("/sys/bus/usb/devices/*"):
+# ------------------------------------------------------------------ USB cables (any number of pads)
+USB_PAD_ID = "0003:0000054C:00000CE6"
+USBDEVFS_CONTROL = 0xC0185500          # _IOWR('U', 0, struct usbdevfs_ctrltransfer): 24 bytes on 64-bit
+USBDEVFS_CLAIMINTERFACE = 0x8004550F   # _IOR('U', 15, unsigned int)
+USBDEVFS_RELEASEINTERFACE = 0x80045510
+USBDEVFS_IOCTL = 0xC0105512            # _IOWR('U', 18, struct usbdevfs_ioctl)
+USBDEVFS_DISCONNECT, USBDEVFS_CONNECT = 0x5516, 0x5517
+
+
+class UsbCtrl(ctypes.Structure):                         # struct usbdevfs_ctrltransfer
+    _fields_ = [("bRequestType", ctypes.c_uint8), ("bRequest", ctypes.c_uint8), ("wValue", ctypes.c_uint16),
+                ("wIndex", ctypes.c_uint16), ("wLength", ctypes.c_uint16), ("timeout", ctypes.c_uint32),
+                ("data", ctypes.c_void_p)]
+
+
+_usb_ids = {}                          # (bus, device number) -> pad address; the number changes on every plug-in
+_usb_try = {}                          # (bus, device number) -> [attempts, earliest next attempt]
+
+
+def usb_devices():
+    """sysfs dirs of every attached USB DualSense."""
+    out = []
+    for d in sorted(glob.glob("/sys/bus/usb/devices/*")):
         try:
             if open(d + "/idVendor").read().strip() == "054c" and open(d + "/idProduct").read().strip() == "0ce6":
-                return d
+                out.append(d)
         except OSError:
             pass
+    return out
 
 
-def usb_hidraw():
+def usb_key(d):
+    try:
+        return int(open(d + "/busnum").read()), int(open(d + "/devnum").read())
+    except (OSError, ValueError):
+        return None
+
+
+def usb_hidraw_of(d):
+    """hidraw node of the USB device `d`, or None while the kernel has not bound its HID interface."""
+    real = os.path.realpath(d) + "/"
     for p in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
         try:
-            if "0003:0000054C:00000CE6" in open(p + "/device/uevent").read():
+            if USB_PAD_ID in open(p + "/device/uevent").read() and (os.path.realpath(p + "/device") + "/").startswith(real):
                 return "/dev/" + os.path.basename(p)
         except OSError:
             pass
 
 
-def usb_mac():
-    """Address (lower case) of the pad on the cable, or None when unknown (HID interface not probed yet)."""
-    for p in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+def addr_from_report(data):
+    """Pad address (lower case) from feature report 0x09 (id, pad address little endian, ...), with or without the id byte."""
+    data = bytes(data)
+    if len(data) >= 20 and data[0] == 0x09:
+        data = data[1:]
+    return ":".join(f"{x:02x}" for x in reversed(data[:6])) if len(data) >= 19 else None
+
+
+def hidraw_addr(node):
+    """Address of the pad behind a hidraw node: HID_UNIQ, else feature report 0x09."""
+    try:
+        u = open("/sys/class/hidraw/" + os.path.basename(node) + "/device/uevent").read()
+    except OSError:
+        return None
+    mac = next((l.split("=", 1)[1].strip().lower() for l in u.splitlines() if l.startswith("HID_UNIQ=")), "")
+    if mac:
+        return mac
+    try:
+        import fcntl
+        fd = os.open(node, os.O_RDWR)
         try:
-            u = open(p + "/device/uevent").read()
-        except OSError:
-            continue
-        if "0003:0000054C:00000CE6" in u:
-            mac = next((l.split("=", 1)[1].strip().lower() for l in u.splitlines() if l.startswith("HID_UNIQ=")), "")
-            if mac:
-                return mac
-            try:                                                 # fall back to feature report 0x09 (pad address, little endian)
-                import fcntl
-                fd = os.open("/dev/" + os.path.basename(p), os.O_RDWR)
-                try:
-                    b = bytearray(20)
-                    b[0] = 0x09
-                    fcntl.ioctl(fd, (3 << 30) | (20 << 16) | (ord("H") << 8) | 0x07, b)
-                finally:
-                    os.close(fd)
-                return ":".join(f"{x:02x}" for x in reversed(b[1:7]))
-            except OSError:
-                return None
+            b = bytearray(20)
+            b[0] = 0x09
+            fcntl.ioctl(fd, (3 << 30) | (20 << 16) | (ord("H") << 8) | 0x07, b)
+        finally:
+            os.close(fd)
+        return addr_from_report(b)
+    except OSError:
+        return None
 
 
-def rebind_usb_hid(usb):
-    """Detach/attach the USB HID interface so hid-playstation probes it again (needs the uaccess udev rule)."""
-    import fcntl, struct
-    try:
-        iface = next(i for i in sorted(glob.glob(usb + "/*:*"))
-                     if open(i + "/bInterfaceClass").read().strip() == "03")
-        ifno = int(open(iface + "/bInterfaceNumber").read(), 16)
-        fd = os.open("/dev/bus/usb/%03d/%03d" % (int(open(usb + "/busnum").read()), int(open(usb + "/devnum").read())), os.O_WRONLY)
-    except (OSError, StopIteration, ValueError) as e:
-        print("  cannot rebind USB interface:", e, flush=True)
-        return False
-    try:
-        for code in (0x5516, 0x5517):                     # USBDEVFS_DISCONNECT, USBDEVFS_CONNECT
-            fcntl.ioctl(fd, 0xC0105512, bytearray(struct.pack("iiP", ifno, code, 0)))
-            time.sleep(1.0)
-        return True
-    except OSError as e:
-        print("  USB rebind failed:", e, flush=True)
-        return False
-    finally:
-        os.close(fd)
+def cable_pads():
+    """({address: usb sysfs dir} of the pads on a cable, [usb dirs whose pad is not known]).
+    The address comes from the kernel's HID device, or from what this process read off the cable (see prefer_usb)."""
+    pads, unknown, live = {}, [], set()
+    for d in usb_devices():
+        key = usb_key(d)
+        live.add(key)
+        mac = _usb_ids.get(key)
+        if mac is None:
+            node = usb_hidraw_of(d)
+            mac = hidraw_addr(node) if node else None
+            if mac and key:
+                _usb_ids[key] = mac
+        if mac:
+            pads[mac] = d
+        else:
+            unknown.append(d)
+    for k in [k for k in _usb_ids if k not in live]:
+        del _usb_ids[k]
+    for k in [k for k in _usb_try if k not in live]:
+        del _usb_try[k]
+    return pads, unknown
 
 
-_usb_checked = [0.0]
+def usb_pads():
+    """{address: usb sysfs dir} of the pads on a cable."""
+    return cable_pads()[0]
+
+
+def usb_alsa_card(d, proc="/proc/asound"):
+    """Number of the ALSA card (the pad's USB sound card) of the USB device `d`, or None."""
+    key = usb_key(d)
+    if key is None:
+        return None
+    for p in glob.glob(proc + "/card*/usbbus"):
+        try:
+            if open(p).read().strip() == "%03d/%03d" % key:
+                return int(p.rsplit("/", 2)[-2][4:])
+        except (OSError, ValueError):
+            pass
+
+
+class HidDetached:
+    """Context manager: detach the USB HID interface from the kernel, so the pad can be read over usbfs even when
+    hid-playstation refused it; leaving re-attaches it, which makes the kernel probe it again."""
+
+    def __init__(self, d):
+        import fcntl
+        self.fcntl, self.fd, self.ifno, self.claimed = fcntl, None, None, False
+        iface = next(i for i in sorted(glob.glob(d + "/*:*")) if open(i + "/bInterfaceClass").read().strip() == "03")
+        self.ifno = int(open(iface + "/bInterfaceNumber").read(), 16)
+        self.node = "/dev/bus/usb/%03d/%03d" % usb_key(d)
+
+    def _ioctl(self, code):
+        import struct
+        self.fcntl.ioctl(self.fd, USBDEVFS_IOCTL, bytearray(struct.pack("iiP", self.ifno, code, 0)))
+
+    def __enter__(self):
+        import struct
+        self.fd = os.open(self.node, os.O_RDWR)
+        try:
+            self._ioctl(USBDEVFS_DISCONNECT)
+        except OSError as e:
+            if e.errno != 61:                                    # ENODATA: nothing was bound
+                os.close(self.fd)
+                raise
+        self.fcntl.ioctl(self.fd, USBDEVFS_CLAIMINTERFACE, bytearray(struct.pack("I", self.ifno)))
+        self.claimed = True
+        return self
+
+    def __exit__(self, *exc):
+        import struct
+        try:
+            if self.claimed:
+                self.fcntl.ioctl(self.fd, USBDEVFS_RELEASEINTERFACE, bytearray(struct.pack("I", self.ifno)))
+            self._ioctl(USBDEVFS_CONNECT)
+        except OSError as e:
+            print("  USB re-attach failed:", e, flush=True)
+        finally:
+            os.close(self.fd)
+
+    def pad_addr(self):
+        """Pad address from feature report 0x09 (GET_REPORT over the control pipe; read only)."""
+        buf = ctypes.create_string_buffer(20)
+        req = UsbCtrl(0xA1, 0x01, (3 << 8) | 0x09, self.ifno, 20, 2000, ctypes.addressof(buf))
+        try:
+            n = self.fcntl.ioctl(self.fd, USBDEVFS_CONTROL, bytearray(memoryview(req).cast("B")))
+        except OSError as e:
+            print("  cannot read the pad address over USB:", e, flush=True)
+            return None
+        return addr_from_report(buf.raw[:n])
 
 
 def prefer_usb(a):
-    """Cable attached: drop Bluetooth and let the kernel take the pad over USB. Returns True if it acted."""
-    if not a.prefer_usb or time.monotonic() - _usb_checked[0] < 3:
+    """Cables attached: for every cable pad the kernel has not taken over (it refuses a USB pad whose Bluetooth link is
+    still up), find out which pad it is, drop that pad's Bluetooth link and have the kernel probe the cable again.
+    Retries back off instead of looping. Returns True if it acted."""
+    if not a.prefer_usb:
         return False
-    _usb_checked[0] = time.monotonic()
-    usb = usb_device()
-    if not usb:
-        return False
-    um = usb_mac()
-    if usb_hidraw() and (um is None or um not in bt_pads()):
-        return False                                         # USB already works alone
-    time.sleep(1.0)                                          # let a fresh plug settle
-    pads, acted = bt_pads(), False
-    mac = um if um in pads else (next(iter(pads)) if um is None and len(pads) == 1 else None)   # never guess between two pads
-    if mac:
-        print(f"USB cable detected: dropping Bluetooth ({mac.upper()}) so the pad runs over USB", flush=True)
-        if a.run:
-            subprocess.run(["bluetoothctl", "disconnect", mac.upper()], capture_output=True)
-            for _ in range(20):
-                if mac not in bt_pads():
-                    break
-                time.sleep(0.25)
-        acted = True
-    if not usb_hidraw():
-        print("USB cable detected: re-probing the USB input interface", flush=True)
-        if a.run:
-            acted = rebind_usb_hid(usb) or acted
+    acted = False
+    for d in usb_devices():
+        key = usb_key(d)
+        if key is None or usb_hidraw_of(d):
+            continue                                             # USB already works
+        st = _usb_try.setdefault(key, [0, 0.0])
+        if st[0] >= 6 or time.monotonic() < st[1]:
+            continue
+        st[0] += 1
+        st[1] = time.monotonic() + min(60.0, 5.0 * 2 ** st[0])
+        if not a.run:
+            print(f"USB cable {os.path.basename(d)}: would read the pad address, drop its Bluetooth link and re-probe (dry run)", flush=True)
+            continue
+        if st[0] == 1:
+            time.sleep(1.0)                                      # let a fresh plug settle
+        pads = bt_pads()
+        try:
+            with HidDetached(d) as h:
+                mac = h.pad_addr()
+                if mac is None and len(pads) == 1 and len(usb_devices()) == 1:
+                    mac = next(iter(pads))                       # one cable, one Bluetooth pad: no doubt who is who
+                if mac:
+                    _usb_ids[key] = mac
+                    print(f"USB cable {os.path.basename(d)}: pad {mac.upper()}", flush=True)
+                if mac in pads:
+                    print(f"USB cable: dropping Bluetooth ({mac.upper()}) so the pad runs over USB", flush=True)
+                    subprocess.run(["bluetoothctl", "disconnect", mac.upper()], capture_output=True)
+                    for _ in range(20):
+                        if mac not in bt_pads():
+                            break
+                        time.sleep(0.25)
+                acted = True
+        except (OSError, StopIteration, TypeError) as e:
+            print(f"USB cable {os.path.basename(d)}: cannot re-probe ({e})", flush=True)
+            continue
+        time.sleep(1.0)                                          # the kernel probes the interface after the re-attach
+        if usb_hidraw_of(d):
+            print(f"USB cable {os.path.basename(d)}: the pad now runs over USB", flush=True)
+        elif st[0] >= 6:
+            print(f"USB cable {os.path.basename(d)}: giving up after {st[0]} attempts (replug the cable)", flush=True)
     return acted
 
 
-_pair_tried = [False]
-_usb_mic_done = [False]
-
-
-def usb_mic_node():
-    """PipeWire id of the pad's USB microphone source, or None."""
+def usb_mic_node(card=None):
+    """PipeWire id of the USB microphone source (of ALSA card `card`, else the first one), or None."""
     import json
     try:
         objs = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout)
@@ -182,11 +300,12 @@ def usb_mic_node():
     for o in objs:
         name = o.get("info", {}).get("props", {}).get("node.name", "") if o.get("type") == "PipeWire:Interface:Node" else ""
         if name.startswith("alsa_input.usb-Sony") and "DualSense" in name:
-            return o["id"]
+            if card is None or o["info"]["props"].get("alsa.card") == card:
+                return o["id"]
     return None
 
 
-def mute_mic(a, usb=False, mac=None):
+def mute_mic(a, usb=False, mac=None, card=None):
     """Mic off by default: stream disabled, mute LED lit, and over USB the PipeWire source muted."""
     print("microphone: disabled by default (press the pad's mute button only changes the LED; apps can enable the mic)", flush=True)
     for args in (("microphone", "off"), ("microphone-led", "on")):
@@ -197,20 +316,17 @@ def mute_mic(a, usb=False, mac=None):
     if a.run:
         open(MUTE_STATE, "w").write("1")
     if usb and a.run:
-        node = usb_mic_node()
+        node = usb_mic_node(card)
         if node is not None:
             ctl_cmd = ["wpctl", "set-mute", str(node), "1"]
             print("  $", *ctl_cmd, flush=True)
             subprocess.run(ctl_cmd, check=False)
 
 
-def auto_pair(a):
+def auto_pair(a, mac, node):
     """Cable attached and the pad is not paired to this PC yet: pair it over USB, like a PS5 does. Once per plug-in."""
-    if not a.auto_pair or _pair_tried[0] or not usb_hidraw():
-        return
-    _pair_tried[0] = True
-    cmd = [sys.executable, "-m", "dualsense_linux_tools.pair"]
-    print("auto-pair: checking which host the pad is paired to" + ("" if a.run else " (dry run)"), flush=True)
+    cmd = [sys.executable, "-m", "dualsense_linux_tools.pair", "--device", node]
+    print(f"auto-pair: checking which host pad {mac.upper()} is paired to" + ("" if a.run else " (dry run)"), flush=True)
     r = subprocess.run(cmd + (["--install"] if a.run else []), capture_output=True, text=True, timeout=180,
                        env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
     for line in r.stdout.splitlines():
@@ -253,24 +369,27 @@ def main():
     a = ap.parse_args()
     a.max_seconds_deadline = time.monotonic() + a.max_seconds
     sessions = {}
+    mic_done, pair_tried = set(), set()                      # cable pads handled during this plug-in
     while True:
         if a.max_seconds and time.monotonic() > a.max_seconds_deadline:
             return
-        if not usb_device():
-            _pair_tried[0] = False
-            _usb_mic_done[0] = False
-        elif a.mic_muted and not _usb_mic_done[0] and usb_hidraw():
-            _usb_mic_done[0] = True
-            mute_mic(a, usb=True, mac=usb_mac())
-        elif a.auto_pair:
-            auto_pair(a)
-        cable = a.prefer_usb and usb_device()
-        if cable:                                            # cable attached: that pad uses USB, idle saving does not apply to it
+        cable, unknown = cable_pads()
+        mic_done &= set(cable)
+        pair_tried &= set(cable)
+        for mac, d in cable.items():                         # per cable pad, once its USB input interface is up
+            node = usb_hidraw_of(d)
+            if node and a.mic_muted and mac not in mic_done:
+                mic_done.add(mac)
+                mute_mic(a, usb=True, mac=mac, card=usb_alsa_card(d))
+            elif node and a.auto_pair and mac not in pair_tried:
+                pair_tried.add(mac)
+                auto_pair(a, mac, node)
+        if cable or unknown:
             prefer_usb(a)
-            um = usb_mac()
+            cable, unknown = cable_pads()
         for mac, dev in bt_pads().items():                   # one watcher per connected Bluetooth pad
-            if cable and (um is None or um == mac):
-                continue                                     # unknown cable pad: do not guess, skip all (as before)
+            if a.prefer_usb and (mac in cable or unknown):
+                continue                                     # that pad uses USB (idle saving does not apply); with a cable pad of unknown address do not guess
             t = sessions.get(mac)
             if t is None or not t.is_alive():
                 t = sessions[mac] = threading.Thread(target=run_session, args=(a, dev, mac), daemon=True)
@@ -323,7 +442,8 @@ def session(a, dev, mac=None):
             break
         if a.prefer_usb and now - last_usb > 2:
             last_usb = now
-            if usb_device() and usb_mac() in (mac, None):
+            cable, unknown = cable_pads()
+            if mac in cable or unknown:
                 break                                        # main loop switches this pad to USB
         if busy(mac=mac):
             last = now
