@@ -10,7 +10,7 @@ Route/volume are separate: dualsensectl speaker internal|headphone; dualsensectl
 Default is a dry run (encodes, does not write). --send writes to the Bluetooth hidraw node.
 --wav FILE uses a WAV file as the source instead of PipeWire (testing). Stop with Ctrl-C.
 """
-import argparse, collections, glob, os, signal, subprocess, sys, threading, time, wave
+import argparse, collections, glob, os, re, signal, subprocess, sys, threading, time, wave
 import numpy as np
 from math import gcd
 from scipy.signal import butter, sosfilt, sosfilt_zi, resample_poly
@@ -68,6 +68,21 @@ def pad_sinks(mac):
     return f"dualsense_bt_{DP.pad_tag(mac)}", f"dualsense_bt_4ch_{DP.pad_tag(mac)}"
 
 
+def remove_sinks(keep_tags=()):
+    """Destroy per-pad outputs (dualsense_bt_<tag>, dualsense_bt_4ch_<tag>) of pads not in keep_tags."""
+    out = subprocess.run(["pw-cli", "ls", "Node"], capture_output=True, text=True).stdout
+    cur = None
+    for line in out.splitlines():
+        m = re.match(r"\s*id (\d+),", line)
+        if m:
+            cur = m.group(1)
+            continue
+        m = re.search(r'node\.name = "dualsense_bt_(?:4ch_)?([0-9a-f]{6})"', line)
+        if m and cur and m.group(1) not in keep_tags:
+            subprocess.run(["pw-cli", "destroy", cur], capture_output=True)
+            print(f"removed output {line.split('=')[1].strip()} (pad gone)", flush=True)
+
+
 def pad_label(mac):
     names = load_config().get("pad_names")
     return (names.get(mac) if isinstance(names, dict) else None) or "DualSense " + mac.upper()[-8:]
@@ -78,9 +93,13 @@ def run_all(argv):
     children, stop = {}, threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
+    remove_sinks({DP.pad_tag(m) for m in set(DP.bt_pads()) | ({DP.usb_mac()} - {None})})   # leftovers of pads that are gone
     try:
         while not stop.is_set():
             pads = set(DP.bt_pads()) | ({DP.usb_mac()} - {None})
+            if any(p.poll() is not None and m not in pads for m, p in children.items()):
+                remove_sinks({DP.pad_tag(m) for m in pads})
+                children = {m: p for m, p in children.items() if p.poll() is None or m in pads}
             for mac in sorted(pads):
                 p = children.get(mac)
                 if p is None or p.poll() is not None:
@@ -438,7 +457,8 @@ def main():
             for _ in range(4):
                 send(silent_op, silent_hap)
                 time.sleep(INTERVAL)
-            os.close(fd)
+            if fd is not None:                                       # send() drops fd when the pad is already gone
+                os.close(fd)
         print(f"stopped after {n_sent} reports ({'SEND' if a.send else 'dry run'})")
 
 
