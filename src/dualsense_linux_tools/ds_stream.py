@@ -20,6 +20,8 @@ from . import ds_power as DP
 
 BLOCK, PAD, DECIM = 1024, 32, 16          # captured frames per report; resampler context; 48k -> 3k
 OUT_FRAMES = 960
+ZERO2 = np.zeros((BLOCK, 2))                  # stand-in for an unconverted silent block
+WAKE = threading.Event()                    # set by the stereo reader for every block: the idle loop sleeps on it instead of polling
 INTERVAL = BLOCK / 48000.0                # 21.333 ms
 BUSY = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ds-busy")   # tells ds_power not to idle us off
 
@@ -227,6 +229,17 @@ def build_report(seq, counter, opus, hap, headphone, depth):
     return bytes(r)
 
 
+def block_peak(x):
+    """Largest absolute sample as a fraction of full scale; int16 blocks (as read from pw-cat) stay unconverted."""
+    if x.dtype == np.int16:
+        return max(int(x.max()), -int(x.min())) / 32768.0
+    return float(np.abs(x).max())
+
+
+def to_float(x):
+    return x.astype(np.float64) / 32768.0 if x.dtype == np.int16 else x
+
+
 def reader_pw(q, target, stop, nch=2):
     cmd = ["pw-cat", "--record", "--raw", "--format", "s16", "--rate", "48000", "--channels", str(nch),
            "--latency", "20ms", "-P", "stream.capture.sink=true"] + (["--target", target] if target else []) + ["-"]
@@ -239,8 +252,10 @@ def reader_pw(q, target, stop, nch=2):
                 break
             buf += c
             if len(buf) == need:
-                q.append(np.frombuffer(buf, dtype="<i2").reshape(-1, nch).astype(np.float64) / 32768.0)
+                q.append(np.frombuffer(buf, dtype="<i2").reshape(-1, nch))     # converted only when needed (see main)
                 buf = b""
+                if nch == 2:
+                    WAKE.set()
     finally:
         p.terminate()
         if nch == 2:                       # only the main stereo reader ends the run
@@ -261,6 +276,7 @@ def reader_wav(q, path, stop, q4=None):
         while len(q) > 3 and not stop.is_set():
             time.sleep(0.005)
         q.append(x[i:i + BLOCK])
+        WAKE.set()
         if q4 is not None and rear is not None:
             q4.append(np.concatenate([np.zeros((BLOCK, 2)), rear[i:i + BLOCK]], axis=1))
     time.sleep(0.5)
@@ -332,7 +348,7 @@ def main():
         if a.sink4:
             threading.Thread(target=reader_pw, args=(q4, sink4_name, stop, 4), daemon=True).start()
     pend_d = None
-    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: (stop.set(), WAKE.set()))
 
     silent_op, silent_hap = pcm_to_opus(lib, enc, np.zeros((OUT_FRAMES, 2)), 1.0), bytes(128)
     prev_tail, pending = np.zeros((PAD, 2)), None
@@ -366,7 +382,8 @@ def main():
             if a.seconds and time.monotonic() - t_start > a.seconds:
                 break
             if not q and not active:
-                time.sleep(0.005)
+                WAKE.wait(0.25)                                      # woken per block; the timeout only serves the stop checks
+                WAKE.clear()
                 continue
             if a.send and time.monotonic() - mode_checked > 1.0:
                 mode_checked = time.monotonic()
@@ -393,14 +410,21 @@ def main():
                         break                                        # don't wait for the queue: the supervisor restarts us
             blk = q.popleft() if q else None
             blk_d = None
-            if blk is not None and a.sink4:
-                while len(q4) > 3:
-                    q4.popleft()
-                h4 = q4.popleft() if q4 else np.zeros((BLOCK, 4))
-                blk, blk_d = blk + h4[:, :2], h4[:, 2:4]
             if blk is not None:
-                loud = max(np.abs(blk).max(), np.abs(blk_d).max() if blk_d is not None else 0) > 0.0005
+                h4 = None
+                if a.sink4:
+                    while len(q4) > 3:
+                        q4.popleft()
+                    h4 = q4.popleft() if q4 else None
+                loud = max(block_peak(blk), block_peak(h4) if h4 is not None else 0.0) > 0.0005
                 quiet_blocks = 0 if loud else quiet_blocks + 1
+                if loud or active:                                   # silence while idle stays unconverted: that is most of the time
+                    blk = to_float(blk)
+                    if a.sink4:
+                        h4 = to_float(h4) if h4 is not None else np.zeros((BLOCK, 4))
+                        blk, blk_d = blk + h4[:, :2], h4[:, 2:4]
+                else:
+                    blk, blk_d = ZERO2, (ZERO2 if a.sink4 else None)
                 if not active and loud:
                     active, t_next = True, None
                     for _ in range(a.preroll):                       # prime the controller's buffer
