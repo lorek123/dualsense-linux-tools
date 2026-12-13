@@ -51,5 +51,31 @@ class PairDeviceTest(unittest.TestCase):
             pair.find_usb_hidraw("/dev/null")
 
 
+class BatteryAlertTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from dualsense_linux_tools import ds_gui
+        except (ImportError, ValueError):
+            raise unittest.SkipTest("GTK4/libadwaita not available") from None
+        cls.alerts = staticmethod(ds_gui.battery_alerts)
+
+    def test_warns_once_per_pad_and_rearms_on_charging(self):
+        low, ok = (10, "Discharging"), (80, "Discharging")
+        now, w = self.alerts({"a": low, "b": ok}, set())
+        self.assertEqual(now, [("a", 10)])
+        now, w = self.alerts({"a": (9, "Discharging"), "b": ok}, w)
+        self.assertEqual(now, [])
+        now, w = self.alerts({"a": (12, "Charging"), "b": ok}, w)
+        now, w = self.alerts({"a": low, "b": ok}, w)
+        self.assertEqual(now, [("a", 10)])
+
+    def test_each_pad_and_unknown_battery(self):
+        now, w = self.alerts({"a": (5, "Discharging"), "b": (7, "Discharging"), "c": (None, None)}, set())
+        self.assertEqual(sorted(now), [("a", 5), ("b", 7)])
+        now, w = self.alerts({"b": (7, "Discharging")}, w)       # pad a went away: forgotten, b not warned twice
+        self.assertEqual((now, w), ([], {"b"}))
+
+
 if __name__ == "__main__":
     unittest.main()

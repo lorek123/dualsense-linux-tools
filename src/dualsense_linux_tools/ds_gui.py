@@ -76,18 +76,36 @@ def ctl(*args, mac=None, then=None):
     run_bg("dualsensectl", *(["-d", mac] if mac else []), *args, then=then)
 
 
+def read_battery(mac):
+    """(capacity %, status) of a pad, or (None, None)."""
+    d = "/sys/class/power_supply/ps-controller-battery-" + mac
+    try:
+        return int(open(d + "/capacity").read()), open(d + "/status").read().strip()
+    except (OSError, ValueError):
+        return None, None
+
+
+def battery_alerts(bats, warned, low=15):
+    """Pads to warn about now and the new set of already-warned pads. bats: {mac: (capacity %, status)}.
+    A pad is warned once while it discharges at or below `low`; charging (or going away) re-arms the warning."""
+    warned, now = set(warned) & set(bats), []
+    for m, (cap, status) in bats.items():
+        if cap is not None and cap <= low and status == "Discharging":
+            if m not in warned:
+                warned.add(m)
+                now.append((m, cap))
+        elif status == "Charging":
+            warned.discard(m)
+    return now, warned
+
+
 def read_state(mac, pads):
     """Cheap snapshot of the selected pad and the services (runs in a worker thread)."""
     bt, usb = mac in DP.bt_pads(), bool(mac) and mac in DP.usb_pads()
     st = {"connected": bool(pads), "pads": pads, "mac": mac, "bt": bt, "usb": usb, "battery": None, "charging": None,
-          "power": False, "stream": False, "muted": False}
+          "batteries": {m: read_battery(m) for m in pads}, "power": False, "stream": False, "muted": False}
     if mac:
-        d = "/sys/class/power_supply/ps-controller-battery-" + mac
-        try:
-            st["battery"] = int(open(d + "/capacity").read())
-            st["charging"] = open(d + "/status").read().strip()
-        except (OSError, ValueError):
-            pass
+        st["battery"], st["charging"] = st["batteries"].get(mac, (None, None))
     for key, unit in (("power", "ds-power"), ("stream", "ds-stream")):
         st[key] = subprocess.run(["systemctl", "--user", "is-active", unit + ".service"],
                                  capture_output=True, text=True).stdout.strip() == "active"
@@ -648,7 +666,7 @@ class App(Adw.Application):
     def __init__(self, hidden=False, shots=None):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.hidden, self.shots, self.win = hidden, shots, None
-        self.last, self.fw, self.warned = None, {}, False
+        self.last, self.fw, self.warned = None, {}, set()          # warned: pads already reported as low on battery
         self.sel, self.pads = None, []                     # pad the window controls; every connected pad
         self.tray = None
 
@@ -707,19 +725,22 @@ class App(Adw.Application):
         self.last = st
         if self.win:
             self.win.apply_state(st, fw)
+        bats = st["batteries"]
         if st["connected"]:
-            b = f"{st['battery']}%" if st["battery"] is not None else "battery unknown"
-            self.tray.update("input-gaming-symbolic", f"DualSense connected, {b}", "Active")
+            def one(m):
+                return f"{bats[m][0]}%" if bats[m][0] is not None else "battery unknown"
+            tip = one(st["pads"][0]) if len(st["pads"]) == 1 else ", ".join(f"{DP.pad_label(m)} {one(m)}" for m in st["pads"])
+            self.tray.update("input-gaming-symbolic", f"DualSense connected, {tip}", "Active")
         else:
             self.tray.update("input-gaming-symbolic", "DualSense not connected", "Passive")
-        if prev is not None and prev["connected"] != st["connected"]:
-            self.notify("conn", "DualSense connected" if st["connected"] else "DualSense disconnected")
-        if st["connected"] and st["battery"] is not None and st["battery"] <= 15 and st["charging"] == "Discharging":
-            if not self.warned:
-                self.warned = True
-                self.notify("batt", f"DualSense battery low ({st['battery']}%)")
-        elif st["charging"] == "Charging" or not st["connected"]:
-            self.warned = False
+        before = set(prev["pads"]) if prev else set(st["pads"])
+        for m in sorted(set(st["pads"]) - before):
+            self.notify("conn-" + m, f"{DP.pad_label(m)} connected")
+        for m in sorted(before - set(st["pads"])):
+            self.notify("conn-" + m, f"{DP.pad_label(m)} disconnected")
+        alerts, self.warned = battery_alerts(bats, self.warned)   # every connected pad, not only the one the window shows
+        for m, cap in alerts:
+            self.notify("batt-" + m, f"{DP.pad_label(m)}: battery low ({cap}%)")
 
     def notify(self, nid, text):
         n = Gio.Notification.new("DualSense")
