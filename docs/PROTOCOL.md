@@ -229,9 +229,9 @@ reported to carry a fix.
 
 | Layer | Name | Behaviour |
 |---|---|---|
-| PipeWire null sink | `dualsense_bt` "DualSense (Bluetooth)" | stereo: speaker audio, haptics derived from the bass |
-| PipeWire null sink | `dualsense_bt_4ch` "DualSense (Bluetooth) haptics 4ch" | ch1/2 speaker, ch3/4 direct haptics like the wired pad |
-| `ds_stream.py` | user service `ds-stream` | captures both monitors; Bluetooth -> 0x39 reports; cable -> 4 channels into the USB sound card |
+| PipeWire null sink | `dualsense_bt_<tag>` "DualSense AA:BB:CC" (tag = last 3 address bytes, one per pad) | stereo: speaker audio, haptics derived from the bass |
+| PipeWire null sink | `dualsense_bt_4ch_<tag>` "DualSense AA:BB:CC haptics 4ch" | ch1/2 speaker, ch3/4 direct haptics like the wired pad |
+| `ds_stream.py` | user service `ds-stream` | supervisor with one child process per pad; each captures its two monitors; Bluetooth -> 0x39 reports; cable -> 4 channels into the USB sound card |
 | `ds_power.py` | user service `ds-power` | idle dim/power-off, mute button -> mute LED, prefers the cable |
 | `ds_gui.py` | GTK4/libadwaita app + tray | settings in `~/.config/dualsense-linux-tools/config.json` |
 

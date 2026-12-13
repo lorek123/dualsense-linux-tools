@@ -16,6 +16,7 @@ from math import gcd
 from scipy.signal import butter, sosfilt, sosfilt_zi, resample_poly
 
 from . import bt_speaker_test as T
+from . import ds_power as DP
 
 BLOCK, PAD, DECIM = 1024, 32, 16          # captured frames per report; resampler context; 48k -> 3k
 OUT_FRAMES = 960
@@ -49,7 +50,10 @@ def ensure_sink(name=SINK, desc="DualSense (Bluetooth)", position="FL FR"):
     subprocess.run(["pw-cli", "create-node", "adapter", props], capture_output=True)
 
 
-def usb_present():
+def usb_present(mac=None):
+    """USB DualSense attached (with `mac`: that particular pad is the one on the cable)."""
+    if mac:
+        return DP.usb_mac() == mac
     for d in glob.glob("/sys/bus/usb/devices/*"):
         try:
             if open(d + "/idVendor").read().strip() == "054c" and open(d + "/idProduct").read().strip() == "0ce6":
@@ -57,6 +61,44 @@ def usb_present():
         except OSError:
             pass
     return False
+
+
+def pad_sinks(mac):
+    """PipeWire output names for one pad: stereo and 4-channel (ch3/4 = haptics)."""
+    return f"dualsense_bt_{DP.pad_tag(mac)}", f"dualsense_bt_4ch_{DP.pad_tag(mac)}"
+
+
+def pad_label(mac):
+    names = load_config().get("pad_names")
+    return (names.get(mac) if isinstance(names, dict) else None) or "DualSense " + mac.upper()[-8:]
+
+
+def run_all(argv):
+    """Service mode: one child process (own outputs, own encoder, own link) per connected pad."""
+    children, stop = {}, threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    try:
+        while not stop.is_set():
+            pads = set(DP.bt_pads()) | ({DP.usb_mac()} - {None})
+            for mac in sorted(pads):
+                p = children.get(mac)
+                if p is None or p.poll() is not None:
+                    print(f"pad {mac}: starting its stream", flush=True)
+                    pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                    env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in (pkg_parent, os.environ.get("PYTHONPATH")) if p)}
+                    children[mac] = subprocess.Popen([sys.executable, "-m", "dualsense_linux_tools", "stream",
+                                                      *argv, "--pad", mac, "--exit-when-gone"], env=env)
+            stop.wait(2)
+    finally:
+        for p in children.values():
+            if p.poll() is None:
+                p.terminate()
+        for p in children.values():
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
 
 
 def usb_audio_node():
@@ -84,11 +126,12 @@ def usb_audio_node():
     return None
 
 
-def apply_speaker_volume():
+def apply_speaker_volume(mac=None):
     """Send the speaker volume saved in the config (0-255) to the pad; the pad forgets it when it powers off."""
     vol = load_config().get("speaker_volume")
     if isinstance(vol, int) and 0 <= vol <= 255:
-        r = subprocess.run(["dualsensectl", "volume", str(vol)], capture_output=True, timeout=10, check=False)
+        r = subprocess.run(["dualsensectl", *(["-d", mac] if mac else []), "volume", str(vol)],
+                           capture_output=True, timeout=10, check=False)
         print(f"speaker volume {vol} " + ("sent" if r.returncode == 0 else f"failed (exit {r.returncode})"), flush=True)
 
 
@@ -192,6 +235,9 @@ def main():
     ap.add_argument("--direct-gain", type=float, default=1.0)
     ap.add_argument("--no-usb", dest="usb", action="store_false", default=bool(cfg.get("prefer_usb", True)),
                     help="do not send over the USB cable when it is attached")
+    ap.add_argument("--all", action="store_true", help="service mode: run one stream per connected pad, each with its own outputs")
+    ap.add_argument("--pad", metavar="ADDRESS", help="stream for this pad only, with outputs named after it (set by --all)")
+    ap.add_argument("--exit-when-gone", action="store_true", help="with --pad: exit after the pad has been gone for 10 s (--all restarts it)")
     ap.add_argument("--wav", help="use this WAV as the source (testing)")
     ap.add_argument("--headphone", action="store_true", default=bool(cfg.get("headphone", False)))
     ap.add_argument("--amp", type=float, default=cfg.get("amp", 0.9), help="audio gain into the encoder")
@@ -206,14 +252,23 @@ def main():
     ap.add_argument("--wait", action="store_true", help="wait for the controller instead of exiting (service mode)")
     ap.add_argument("--seconds", type=float, default=0, help="stop after N seconds (testing)")
     a = ap.parse_args()
+    if a.all:
+        return run_all([x for x in sys.argv[1:] if x != "--all"])
+    mac = a.pad.lower() if a.pad else None
+    sink_name, sink4_name = pad_sinks(mac) if mac else (SINK, SINK4)
+    label = pad_label(mac) if mac else "DualSense (Bluetooth)"
+    busy_file = f"{BUSY}-{DP.pad_tag(mac)}" if mac else BUSY
+
+    def pad_hidraw():
+        return DP.bt_pads().get(mac) if mac else T.find_bt_hidraw()
 
     if a.sink:
-        a.target = SINK
-        ensure_sink()
+        a.target = sink_name
+        ensure_sink(sink_name, label, "FL FR")
     if a.sink4:
-        ensure_sink(SINK4, "DualSense (Bluetooth) haptics 4ch", "FL FR RL RR")
-    dev = T.find_bt_hidraw()
-    if a.send and not dev and not a.wait and not (a.usb and usb_present()):
+        ensure_sink(sink4_name, label + " haptics 4ch", "FL FR RL RR")
+    dev = pad_hidraw()
+    if a.send and not dev and not a.wait and not (a.usb and usb_present(mac)):
         sys.exit("No Bluetooth DualSense hidraw node found.")
     fd = os.open(dev, os.O_WRONLY) if a.send and dev else None   # reopened later if the link comes and goes
     usb_proc, usb_mode, mode_checked, usb_retry, last_link = None, False, 0.0, 0.0, None
@@ -231,7 +286,7 @@ def main():
     else:
         threading.Thread(target=reader_pw, args=(q, a.target, stop), daemon=True).start()
         if a.sink4:
-            threading.Thread(target=reader_pw, args=(q4, SINK4, stop, 4), daemon=True).start()
+            threading.Thread(target=reader_pw, args=(q4, sink4_name, stop, 4), daemon=True).start()
     pend_d = None
     signal.signal(signal.SIGINT, lambda *_: stop.set())
 
@@ -247,7 +302,7 @@ def main():
         nonlocal seq, counter, n_sent
         nonlocal fd
         if fd is None and a.send and not usb_mode:
-            dv = T.find_bt_hidraw()
+            dv = pad_hidraw()
             fd = os.open(dv, os.O_WRONLY) if dv else None
         if fd is not None:
             try:
@@ -258,9 +313,10 @@ def main():
         seq, counter, n_sent = (seq + 1) & 0x0F, (counter + 2) & 0xFF, n_sent + 1
         stat[0] += 1
         if n_sent % 47 == 0:
-            open(BUSY, "a").close()
-            os.utime(BUSY)
+            open(busy_file, "a").close()
+            os.utime(busy_file)
 
+    gone_since = None
     try:
         while not stop.is_set() or q or pending is not None:
             if a.seconds and time.monotonic() - t_start > a.seconds:
@@ -270,7 +326,7 @@ def main():
                 continue
             if a.send and time.monotonic() - mode_checked > 1.0:
                 mode_checked = time.monotonic()
-                want = a.usb and usb_present()
+                want = a.usb and usb_present(mac)
                 if want != usb_mode:
                     usb_mode = want
                     print("output: " + ("USB cable" if usb_mode else "Bluetooth"), flush=True)
@@ -280,10 +336,16 @@ def main():
                         usb_proc.stdin.close()
                         usb_proc.terminate()
                         usb_proc = None
-                link = "usb" if usb_present() else T.find_bt_hidraw()      # pad (re)appeared: it forgets its volume at power-off
+                link = "usb" if usb_present(mac) else pad_hidraw()      # pad (re)appeared: it forgets its volume at power-off
                 if link and link != last_link:
-                    apply_speaker_volume()
+                    apply_speaker_volume(mac)
                 last_link = link
+                if a.exit_when_gone:
+                    gone_since = (gone_since or mode_checked) if link is None else None
+                    if gone_since and mode_checked - gone_since > 10:
+                        print("pad gone: stopping", flush=True)
+                        stop.set()
+                        break                                        # don't wait for the queue: the supervisor restarts us
             blk = q.popleft() if q else None
             blk_d = None
             if blk is not None and a.sink4:
@@ -329,8 +391,8 @@ def main():
                 n_sent += 1
                 stat[0] += 1
                 if n_sent % 47 == 0:
-                    open(BUSY, "a").close()
-                    os.utime(BUSY)
+                    open(busy_file, "a").close()
+                    os.utime(busy_file)
                 stat[1] = max(stat[1], float(np.abs(cur).max()))
                 if quiet_blocks > quiet_limit:
                     active, pending, pend_d = False, None, None

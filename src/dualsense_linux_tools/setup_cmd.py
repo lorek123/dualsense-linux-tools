@@ -230,10 +230,10 @@ def main():
           unit_text("DualSense idle power saving and mute-button LED", "power", "--run"))
     r.put(os.path.join(UNITS, "ds-stream.service"),
           unit_text("Stream audio played to the DualSense outputs to the pad's speaker and haptics", "stream",
-                    "--send --wait --sink --sink4"))
-    print("-- PipeWire outputs (created at runtime by the stream service too; the files make them permanent at next login)")
-    for name, text in PW_FILES.items():
-        r.put(os.path.join(PWCONF, name), text)
+                    "--send --wait --sink --sink4 --all"))
+    print("-- PipeWire outputs: one per connected pad, created at runtime by the stream service (no files)")
+    for name in PW_FILES:                                   # older versions wrote one fixed output for a single pad
+        r.remove(os.path.join(PWCONF, name))
     print("-- app launcher and default settings")
     r.put(os.path.join(DATA, "applications", "local.dualsense.Control.desktop"), desktop_entry(False))
     if a.autostart:
@@ -254,7 +254,7 @@ def main():
     print("\nDone. Next steps:\n"
           "  * Pair a controller to this PC with the pad on USB: dualsense-linux-tools pair (dry run), then --install\n"
           "  * Open \"DualSense Control\" from the app grid, or: dualsense-linux-tools gui\n"
-          "  * Pick \"DualSense (Bluetooth)\" or \"DualSense (Bluetooth) haptics 4ch\" as an audio output.\n"
+          "  * Pick \"DualSense <address>\" or \"DualSense <address> haptics 4ch\" as an audio output (one pair per connected pad).\n"
           "  * Speaker route and volume: dualsensectl speaker internal; dualsensectl volume 200")
     if not a.apply:
         print("(dry run only: add --apply to do it)")

@@ -13,7 +13,7 @@ Plug a DualSense into a Linux PC, run one command, unplug it and press PS: it co
 
 ## What builds on other projects
 Bluetooth speaker and haptics, LED/trigger control and PipeWire sinks already exist in other open-source tools (see Prior art); this repo reimplements and verifies them and packages them together without a root service:
-- **Audio to the pad:** two PipeWire outputs, "DualSense (Bluetooth)" and "DualSense (Bluetooth) haptics 4ch", that play to the speaker, headphone jack and haptic actuators. They follow the cable: over USB the same outputs feed the pad's USB sound card.
+- **Audio to the pad:** two PipeWire outputs per connected pad, "DualSense AA:BB:CC" (last three bytes of its address) and "DualSense AA:BB:CC haptics 4ch", that play to that pad's speaker, headphone jack and haptic actuators. Several pads at once each get their own outputs; they appear when the pad connects. They follow the cable: over USB the same outputs feed the pad's USB sound card. To use your own name, set `"pad_names": {"AA:BB:CC:11:22:33": "Living-room pad"}` in the config file and restart `ds-stream`.
 - **Cable preference:** use USB when it is attached, fall back to the kept Bluetooth pairing when it is unplugged.
 - **Power saving:** lightbar and LEDs off after idle, power-off after a longer idle; microphone off by default.
 - **Settings app** (GTK4/libadwaita, tray icon): lightbar, player LEDs, adaptive triggers (through `dualsensectl`), route and volume, power options.

@@ -137,7 +137,7 @@ put "$UNITS/ds-stream.service" <<EOF
 Description=Stream audio played to the DualSense outputs to the pad's speaker and haptics
 
 [Service]
-ExecStart=$PY -I $DIR/ds_stream.py --send --wait --sink --sink4
+ExecStart=$PY -I $DIR/ds_stream.py --send --wait --sink --sink4 --all
 Restart=always
 RestartSec=5
 
@@ -145,37 +145,10 @@ RestartSec=5
 WantedBy=default.target
 EOF
 
-echo "-- PipeWire outputs (created at runtime by ds_stream too; the files make them permanent at next login)"
-put "$PWCONF/51-dualsense-bt-sink.conf" <<'EOF'
-# Virtual output "DualSense (Bluetooth)": apps play here, ds_stream.py sends it to the pad.
-context.objects = [
-    { factory = adapter
-      args = {
-          factory.name     = support.null-audio-sink
-          node.name        = dualsense_bt
-          node.description = "DualSense (Bluetooth)"
-          media.class      = Audio/Sink
-          audio.position   = [ FL FR ]
-          monitor.channel-volumes = true
-      }
-    }
-]
-EOF
-put "$PWCONF/52-dualsense-bt-4ch-sink.conf" <<'EOF'
-# 4-channel output like the wired DualSense's USB audio: ch1/2 = speaker, ch3/4 = haptic actuators.
-context.objects = [
-    { factory = adapter
-      args = {
-          factory.name     = support.null-audio-sink
-          node.name        = dualsense_bt_4ch
-          node.description = "DualSense (Bluetooth) haptics 4ch"
-          media.class      = Audio/Sink
-          audio.position   = [ FL FR RL RR ]
-          monitor.channel-volumes = true
-      }
-    }
-]
-EOF
+echo "-- PipeWire outputs: one per connected pad, created at runtime by ds_stream (older versions wrote fixed files)"
+for f in "$PWCONF/51-dualsense-bt-sink.conf" "$PWCONF/52-dualsense-bt-4ch-sink.conf"; do
+  [ -e "$f" ] && run rm -f "$f"
+done
 
 echo "-- app launcher and default settings"
 entry() {
@@ -226,7 +199,7 @@ cat <<EOF
 Done. Next steps:
   * Pair a controller to this PC: python3 $DIR/pair.py (dry run) then --apply, with the pad on USB.
   * Open "DualSense Control" from the app grid, or: python3 $DIR/ds_gui.py
-  * Pick "DualSense (Bluetooth)" or "DualSense (Bluetooth) haptics 4ch" as an audio output.
+  * Pick "DualSense <address>" or "DualSense <address> haptics 4ch" as an audio output (one pair per connected pad).
   * Speaker route and volume: dualsensectl speaker internal; dualsensectl volume 200 (a plugged headset mutes the speaker).
 EOF
 [ $APPLY = 1 ] || echo "(dry run only: run ./install.sh --apply to do it)"

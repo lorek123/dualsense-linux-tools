@@ -381,9 +381,15 @@ class Window(Adw.ApplicationWindow):
             w.setframerate(48000)
             w.writeframes(b"".join(struct.pack("<hh", *(int(20000 * math.sin(2 * math.pi * 440 * i / 48000)),) * 2)
                                    for i in range(48000)))
-        run_bg("pw-cat", "--playback", "--target", "dualsense_bt", path,
-               then=lambda r: self.toast("Tone played" if r.returncode == 0 else
-                                         "Test failed (is the streaming service running?)"))
+        from .ds_power import bt_pads, pad_tag, usb_mac
+        macs = sorted(set(bt_pads()) | ({usb_mac()} - {None}))
+        if not macs:
+            self.toast("No controller connected")
+            return
+        for mac in macs:                                   # each pad has its own output
+            run_bg("pw-cat", "--playback", "--target", f"dualsense_bt_{pad_tag(mac)}", path,
+                   then=lambda r: self.toast("Tone played" if r.returncode == 0 else
+                                             "Test failed (is the streaming service running?)"))
 
     def open_sound_settings(self, *_):
         de = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
