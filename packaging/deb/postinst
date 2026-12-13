@@ -8,6 +8,9 @@ if [ "$1" = configure ]; then
     if command -v systemctl >/dev/null 2>&1; then
         systemctl --global enable ds-power.service ds-stream.service >/dev/null 2>&1 || true
     fi
+    if command -v py3clean >/dev/null 2>&1; then
+        py3clean -p dualsense-linux-tools || true          # drop bytecode left by the previous version, then rebuild it
+    fi
     if command -v py3compile >/dev/null 2>&1; then
         py3compile -p dualsense-linux-tools || true
     fi

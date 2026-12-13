@@ -52,7 +52,9 @@ sed -e "s/@VERSION@/$ver/" -e "s/@SIZE@/$size/" "$here/control" > "$pkg/DEBIAN/c
 # Normalise modes and timestamps so the build does not depend on the builder's umask or clock.
 find "$pkg" -type d -exec chmod 0755 {} +
 find "$py" "$pkg/usr/share/doc" -type f -exec chmod 0644 {} +
-find "$pkg" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-0}" {} +
+# The time comes from the commit: a fixed 1970 stamp would let Python keep a same-sized .pyc of the previous version after an upgrade.
+epoch=${SOURCE_DATE_EPOCH:-$(git -C "$top" log -1 --format=%ct 2>/dev/null || echo 0)}
+find "$pkg" -exec touch -h -d "@$epoch" {} +
 mkdir -p "$out"
 fakeroot dpkg-deb --root-owner-group -Zxz -b "$pkg" "$out/dualsense-linux-tools_${ver}_all.deb" >/dev/null
 echo "$out/dualsense-linux-tools_${ver}_all.deb"
