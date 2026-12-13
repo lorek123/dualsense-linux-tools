@@ -53,6 +53,21 @@ def pad_tag(mac):
     return mac.replace(":", "").lower()[-6:]
 
 
+def pad_label(mac):
+    """Display name of a pad: the config `pad_names` entry (address matched case-insensitively), else 'DualSense AA:BB:CC'."""
+    names = load_config().get("pad_names")
+    if isinstance(names, dict):
+        for k, v in names.items():
+            if isinstance(k, str) and k.lower() == mac.lower() and isinstance(v, str) and v:
+                return v
+    return "DualSense " + mac.upper()[-8:]
+
+
+def connected_pads():
+    """Addresses (lower case) of every connected pad, Bluetooth or cable, sorted."""
+    return sorted(set(bt_pads()) | ({usb_mac()} - {None}))
+
+
 def usb_device():
     """sysfs dir of the USB DualSense if the cable is attached."""
     for d in glob.glob("/sys/bus/usb/devices/*"):
@@ -282,7 +297,8 @@ def busy(max_age=5.0, mac=None):
 def restore(a, mac=None):
     """Undo the idle dimming; returns the new value of `dimmed`."""
     print("activity: restoring lightbar and LEDs", flush=True)
-    lb = load_config().get("lightbar")                 # colour chosen in the GUI, else the pad's default
+    cfg = load_config()                                # colour chosen in the GUI (per pad), else the pad's default
+    lb = (cfg.get("lightbars") or {}).get((mac or "").lower()) or cfg.get("lightbar")
     if lb and len(lb) == 4:
         ctl("lightbar", *[str(int(v)) for v in lb], run=a.run, mac=mac)
     else:

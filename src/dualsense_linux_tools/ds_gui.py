@@ -9,13 +9,14 @@ AppIndicator extension) and raises notifications for connect/disconnect and low 
   python3 ds_gui.py --hidden   start in the tray (used by autostart)
   python3 ds_gui.py --shots DIR  render each page to DIR/<page>.png and exit (testing)
 """
-import glob, json, os, subprocess, sys, threading
+import json, os, subprocess, sys, threading
 
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from .paths import launcher
+from . import ds_power as DP
 
 APP_ID = "local.dualsense.Control"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "dualsense-linux-tools")
@@ -65,34 +66,17 @@ def run_bg(*cmd, then=None):
     threading.Thread(target=work, daemon=True).start()
 
 
-def ctl(*args, then=None):
-    run_bg("dualsensectl", *args, then=then)
+def ctl(*args, mac=None, then=None):
+    run_bg("dualsensectl", *(["-d", mac] if mac else []), *args, then=then)
 
 
-def find_bt_hidraw():
-    for p in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
-        try:
-            if "HID_ID=0005:0000054C:00000CE6" in open(p + "/device/uevent").read():
-                return "/dev/" + os.path.basename(p)
-        except OSError:
-            pass
-
-
-def find_usb_hidraw():
-    for p in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
-        try:
-            if "HID_ID=0003:0000054C:00000CE6" in open(p + "/device/uevent").read():
-                return "/dev/" + os.path.basename(p)
-        except OSError:
-            pass
-
-
-def read_state():
-    """Cheap snapshot of the controller and services (runs in a worker thread)."""
-    bt, usb = find_bt_hidraw() is not None, find_usb_hidraw() is not None
-    st = {"connected": bt or usb, "bt": bt, "usb": usb, "battery": None, "charging": None,
+def read_state(mac, pads):
+    """Cheap snapshot of the selected pad and the services (runs in a worker thread)."""
+    bt, usb = mac in DP.bt_pads(), bool(mac) and DP.usb_mac() == mac
+    st = {"connected": bool(pads), "pads": pads, "mac": mac, "bt": bt, "usb": usb, "battery": None, "charging": None,
           "power": False, "stream": False, "muted": False}
-    for d in glob.glob("/sys/class/power_supply/ps-controller-battery-*"):
+    if mac:
+        d = "/sys/class/power_supply/ps-controller-battery-" + mac
         try:
             st["battery"] = int(open(d + "/capacity").read())
             st["charging"] = open(d + "/status").read().strip()
@@ -108,8 +92,8 @@ def read_state():
     return st
 
 
-def firmware():
-    r = subprocess.run(["dualsensectl", "info"], capture_output=True, text=True)
+def firmware(mac):
+    r = subprocess.run(["dualsensectl", "-d", mac, "info"], capture_output=True, text=True)
     for line in r.stdout.splitlines():
         if line.startswith("Firmware"):
             return line.split(":", 1)[1].strip()
@@ -243,6 +227,10 @@ class Window(Adw.ApplicationWindow):
         self.stack = stack
         switcher = Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         header = Adw.HeaderBar(title_widget=switcher)
+        self.pad_macs = []
+        self.pad_drop = Gtk.DropDown(model=Gtk.StringList.new([]), visible=False, tooltip_text="Controller to configure")
+        self.pad_drop.connect("notify::selected", self.on_pad_selected)
+        header.pack_start(self.pad_drop)
         menu = Gio.Menu()
         menu.append("Quit", "app.quit")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu))
@@ -262,6 +250,36 @@ class Window(Adw.ApplicationWindow):
 
     def toast(self, text):
         self.toasts.add_toast(Adw.Toast(title=text, timeout=2))
+
+    def ctl(self, *args, then=None):
+        """dualsensectl on the pad chosen in the header."""
+        if not self.app.sel:
+            self.toast("No controller connected")
+            return
+        ctl(*args, mac=self.app.sel, then=then)
+
+    def ctl_all(self, *args, then=None):
+        """dualsensectl on every connected pad (settings that are shared by all pads)."""
+        for mac in self.app.pads:
+            ctl(*args, mac=mac, then=then)
+
+    def on_pad_selected(self, drop, _):
+        i = drop.get_selected()
+        if self._busy or i >= len(self.pad_macs) or self.pad_macs[i] == self.app.sel:
+            return
+        self.app.sel = self.pad_macs[i]
+        self.load_lightbar()
+        self.app.poll()
+
+    def load_lightbar(self):
+        """Show the lightbar colour saved for the selected pad."""
+        lb = (self.conf.get("lightbars") or {}).get(self.app.sel or "") or self.conf.get("lightbar") or [0, 80, 255, 255]
+        busy, self._busy = self._busy, True
+        c = Gdk.RGBA()
+        c.red, c.green, c.blue, c.alpha = lb[0] / 255, lb[1] / 255, lb[2] / 255, 1
+        self.color.set_rgba(c)
+        self.light_br.set_value(lb[3])
+        self._busy = busy
 
     def on_close(self, *_):
         if self.app.tray.ok:
@@ -291,7 +309,7 @@ class Window(Adw.ApplicationWindow):
         p.add(g2)
         g3 = Adw.PreferencesGroup()
         off = Gtk.Button(label="Power off controller", css_classes=["destructive-action"], halign=Gtk.Align.START, margin_top=12)
-        off.connect("clicked", lambda *_: ctl("power-off", then=lambda r: self.toast("Power-off sent")))
+        off.connect("clicked", lambda *_: self.ctl("power-off", then=lambda r: self.toast("Power-off sent")))
         g3.add(off)
         p.add(g3)
         return p
@@ -355,7 +373,7 @@ class Window(Adw.ApplicationWindow):
         hp = row.get_selected() == 1
         self.conf["headphone"] = hp
         save_conf(self.conf)
-        ctl("speaker", "headphone" if hp else "internal")
+        self.ctl_all("speaker", "headphone" if hp else "internal")
         run_bg("systemctl", "--user", "restart", "ds-stream.service",
                then=lambda r: self.toast("Routed to " + ("headphones" if hp else "speaker")))
 
@@ -368,7 +386,7 @@ class Window(Adw.ApplicationWindow):
         self._vol_timer = None
         self.conf["speaker_volume"] = v
         save_conf(self.conf)
-        ctl("volume", str(v))
+        self.ctl_all("volume", str(v))
         return False
 
     def on_test_tone(self, *_):
@@ -381,13 +399,12 @@ class Window(Adw.ApplicationWindow):
             w.setframerate(48000)
             w.writeframes(b"".join(struct.pack("<hh", *(int(20000 * math.sin(2 * math.pi * 440 * i / 48000)),) * 2)
                                    for i in range(48000)))
-        from .ds_power import bt_pads, pad_tag, usb_mac
-        macs = sorted(set(bt_pads()) | ({usb_mac()} - {None}))
+        macs = DP.connected_pads()
         if not macs:
             self.toast("No controller connected")
             return
         for mac in macs:                                   # each pad has its own output
-            run_bg("pw-cat", "--playback", "--target", f"dualsense_bt_{pad_tag(mac)}", path,
+            run_bg("pw-cat", "--playback", "--target", f"dualsense_bt_{DP.pad_tag(mac)}", path,
                    then=lambda r: self.toast("Tone played" if r.returncode == 0 else
                                              "Test failed (is the streaming service running?)"))
 
@@ -429,7 +446,7 @@ class Window(Adw.ApplicationWindow):
         sw.connect("notify::active", self.on_lightbar_switch)
         g.add(sw)
         pl = Adw.ComboRow(title="Player LEDs", model=Gtk.StringList.new(["Off", "1", "2", "3", "4", "5", "6", "7"]))
-        pl.connect("notify::selected", lambda r, _: ctl("player-leds", str(r.get_selected()), "instant"))
+        pl.connect("notify::selected", lambda r, _: self.ctl("player-leds", str(r.get_selected()), "instant"))
         g.add(pl)
         p.add(g)
         self.trig = {}
@@ -438,6 +455,8 @@ class Window(Adw.ApplicationWindow):
         return p
 
     def on_lightbar(self):
+        if self._busy:
+            return
         c, b = self.color.get_rgba(), int(self.light_br.get_value())
         if getattr(self, "_lb_timer", None):
             GLib.source_remove(self._lb_timer)
@@ -445,18 +464,21 @@ class Window(Adw.ApplicationWindow):
 
     def _send_lightbar(self, r, g, b, br):
         self._lb_timer = None
-        self.conf["lightbar"] = [r, g, b, br]              # ds_power restores this after idle dimming
-        save_conf(self.conf)
-        ctl("lightbar", str(r), str(g), str(b), str(br))
+        if self.app.sel:                                   # ds_power restores each pad's colour after idle dimming
+            self.conf.setdefault("lightbars", {})[self.app.sel] = [r, g, b, br]
+            save_conf(self.conf)
+        self.ctl("lightbar", str(r), str(g), str(b), str(br))
         return False
 
     def on_lightbar_switch(self, sw, _):
+        if self._busy:
+            return
         if sw.get_active():
             c = self.color.get_rgba()
-            ctl("lightbar", str(int(c.red * 255)), str(int(c.green * 255)), str(int(c.blue * 255)),
+            self.ctl("lightbar", str(int(c.red * 255)), str(int(c.green * 255)), str(int(c.blue * 255)),
                 str(int(self.light_br.get_value())))
         else:
-            ctl("lightbar", "off")
+            self.ctl("lightbar", "off")
 
     def trigger_group(self, side, title):
         g = Adw.PreferencesGroup(title=title)
@@ -488,7 +510,7 @@ class Window(Adw.ApplicationWindow):
         combo, rows = self.trig[side]
         _, name, params = EFFECTS[combo.get_selected()]
         args = ["trigger", side, name] + [str(int(r.get_value())) for r in rows[:len(params)]]
-        ctl(*args, then=lambda r: self.toast("Trigger set" if r.returncode == 0 else "Failed: " + r.stderr[-60:]))
+        self.ctl(*args, then=lambda r: self.toast("Trigger set" if r.returncode == 0 else "Failed: " + r.stderr[-60:]))
 
     # ---- power
     def page_power(self):
@@ -579,6 +601,15 @@ class Window(Adw.ApplicationWindow):
     # ---- state refresh (called from the main loop with a state dict)
     def apply_state(self, st, fw):
         self._busy = True
+        pads = st["pads"]
+        if pads != self.pad_macs:                          # connected pads changed: rebuild the header dropdown
+            self.pad_macs = list(pads)
+            self.pad_drop.set_model(Gtk.StringList.new([DP.pad_label(m) for m in pads]))
+            self.pad_drop.set_visible(bool(pads))
+            self.load_lightbar()
+        if st["mac"] in pads and self.pad_drop.get_selected() != pads.index(st["mac"]):
+            self.pad_drop.set_selected(pads.index(st["mac"]))
+            self.load_lightbar()
         if st["usb"]:
             self.r_conn.set_subtitle("USB cable" + (" (Bluetooth also connected)" if st["bt"] else ""))
         elif st["bt"]:
@@ -611,7 +642,8 @@ class App(Adw.Application):
     def __init__(self, hidden=False, shots=None):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.hidden, self.shots, self.win = hidden, shots, None
-        self.last, self.fw, self.warned = None, "", False
+        self.last, self.fw, self.warned = None, {}, False
+        self.sel, self.pads = None, []                     # pad the window controls; every connected pad
         self.tray = None
 
     def do_startup(self):
@@ -650,20 +682,25 @@ class App(Adw.Application):
 
     def poll(self):
         def work():
-            st = read_state()
-            fw = self.fw
-            if st["connected"] and not fw:
-                fw = firmware()
+            pads = DP.connected_pads()
+            sel = self.sel if self.sel in pads else (pads[0] if pads else None)
+            st = read_state(sel, pads)
+            fw = self.fw.get(sel, "") if sel else ""
+            if sel and not fw:
+                fw = firmware(sel)
             GLib.idle_add(self.on_state, st, fw)
         threading.Thread(target=work, daemon=True).start()
         return True
 
     def on_state(self, st, fw):
-        self.fw = fw if st["connected"] else ""
+        self.sel, self.pads = st["mac"], st["pads"]
+        self.fw = {m: f for m, f in self.fw.items() if m in self.pads}
+        if self.sel:
+            self.fw[self.sel] = fw
         prev = self.last
         self.last = st
         if self.win:
-            self.win.apply_state(st, self.fw)
+            self.win.apply_state(st, fw)
         if st["connected"]:
             b = f"{st['battery']}%" if st["battery"] is not None else "battery unknown"
             self.tray.update("input-gaming-symbolic", f"DualSense connected, {b}", "Active")

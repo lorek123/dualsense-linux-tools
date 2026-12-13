@@ -84,8 +84,7 @@ def remove_sinks(keep_tags=()):
 
 
 def pad_label(mac):
-    names = load_config().get("pad_names")
-    return (names.get(mac) if isinstance(names, dict) else None) or "DualSense " + mac.upper()[-8:]
+    return DP.pad_label(mac)
 
 
 def run_all(argv):
