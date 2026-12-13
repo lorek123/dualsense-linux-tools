@@ -14,7 +14,7 @@ data=$top/src/dualsense_linux_tools/data
 
 mkdir -p "$py" "$pkg/usr/bin" "$pkg/usr/libexec" "$pkg/usr/lib/udev/rules.d" "$pkg/usr/lib/systemd/user" \
          "$pkg/usr/share/polkit-1/actions" "$pkg/usr/share/applications" "$pkg/usr/share/doc/dualsense-linux-tools" "$pkg/DEBIAN"
-cp -r "$top/src/dualsense_linux_tools" "$py/"
+cp -R "$top/src/dualsense_linux_tools" "$py/"
 find "$py" -name __pycache__ -type d -prune -exec rm -r {} +
 
 for cmd in dualsense-linux-tools ds-tools; do
