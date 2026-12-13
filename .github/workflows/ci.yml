@@ -40,8 +40,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: unit tests
-        run: python3 -m unittest discover -s tests -v
+      - name: unit tests (with numpy and scipy, as in a real install)
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q numpy scipy
+          /tmp/venv/bin/python -m unittest discover -s tests -v
   package:
     runs-on: ubuntu-latest
     steps:
