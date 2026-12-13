@@ -41,10 +41,33 @@ SINK = "dualsense_bt"
 SINK4 = "dualsense_bt_4ch"
 
 
+def pw_nodes():
+    """{node.name: (object id, node.description)} of the PipeWire nodes `pw-cli ls Node` lists."""
+    out = subprocess.run(["pw-cli", "ls", "Node"], capture_output=True, text=True).stdout
+    nodes, cur, desc = {}, None, ""
+    for line in out.splitlines():
+        m = re.match(r"\s*id (\d+),", line)
+        if m:
+            cur, desc = m.group(1), ""
+            continue
+        m = re.search(r'node\.description = "(.*)"', line)
+        if m:
+            desc = m.group(1)
+        m = re.search(r'node\.name = "(.*)"', line)
+        if m and cur:
+            nodes[m.group(1)] = (cur, desc)
+    return nodes
+
+
 def ensure_sink(name=SINK, desc="DualSense (Bluetooth)", position="FL FR"):
-    """Create a virtual output at runtime if the PipeWire config has not already provided it."""
-    if f'node.name = "{name}"' in subprocess.run(["pw-cli", "ls", "Node"], capture_output=True, text=True).stdout:
-        return
+    """Create a virtual output at runtime if the PipeWire config has not already provided it.
+    An output of ours whose description is out of date (the pad was renamed) is recreated."""
+    desc = desc.replace('"', "'")
+    old = pw_nodes().get(name)
+    if old:
+        if old[1] == desc or not name.startswith("dualsense_bt_"):
+            return
+        subprocess.run(["pw-cli", "destroy", old[0]], capture_output=True)
     props = ('{ factory.name=support.null-audio-sink node.name=%s node.description="%s" media.class=Audio/Sink '
              'object.linger=true audio.position=[%s] monitor.channel-volumes=true }' % (name, desc, position))
     subprocess.run(["pw-cli", "create-node", "adapter", props], capture_output=True)

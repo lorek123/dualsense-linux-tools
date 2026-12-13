@@ -45,6 +45,12 @@ def load_conf():
 
 def save_conf(c):
     os.makedirs(CONF_DIR, exist_ok=True)
+    try:                                                   # pad_names is edited by hand: never overwrite it from a stale copy
+        c = {**c, "pad_names": json.load(open(CONF)).get("pad_names")}
+    except (OSError, ValueError):
+        pass
+    if c.get("pad_names") is None:
+        c.pop("pad_names", None)
     with open(CONF, "w") as f:
         json.dump(c, f, indent=1)
 
