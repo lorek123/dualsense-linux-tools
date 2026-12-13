@@ -1,0 +1,18 @@
+Package: dualsense-linux-tools
+Version: @VERSION@
+Architecture: all
+Section: utils
+Priority: optional
+Installed-Size: @SIZE@
+Maintainer: lorek123 <1567272+lorek123@users.noreply.github.com>
+Depends: python3 (>= 3.10), python3-numpy, python3-scipy, libopus0, dualsensectl, pipewire-bin, wireplumber, bluez, systemd, pkexec, udev, alsa-utils
+Recommends: python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1
+Homepage: https://github.com/lorek123/dualsense-linux-tools
+Description: DualSense on Linux: USB pairing, Bluetooth audio and haptics, settings app
+ PS5-style USB pairing, speaker, headphone and haptics over Bluetooth with
+ one PipeWire output per pad, idle power saving, several pads at once and a
+ GTK 4 settings app with a tray icon.
+ .
+ Installs a udev rule (hidraw access for the logged-in user), a small root
+ helper for the Bluetooth pairing behind a polkit action that asks for a
+ password, and two systemd user services that are enabled for all users.

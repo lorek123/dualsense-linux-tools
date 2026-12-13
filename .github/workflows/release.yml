@@ -1,0 +1,31 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: check the tag matches the package version
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          [ "v$ver" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match pyproject version $ver" >&2; exit 1; }
+      - name: build wheel, sdist and .deb
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q build
+          /tmp/venv/bin/python -m build --outdir dist .
+          packaging/deb/build.sh dist
+          (cd dist && sha256sum -- * > SHA256SUMS)
+      - name: attach to the release (create it from the tag if it does not exist yet)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
+          fi

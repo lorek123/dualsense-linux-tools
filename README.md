@@ -20,7 +20,13 @@ Bluetooth speaker and haptics, LED/trigger control and PipeWire sinks already ex
 - **Not included:** making games see a wired pad (see Prior art), firmware updates, the DualSense Edge.
 
 ## Install
-**As a Python package (recommended; works on immutable distributions too):**
+**Ubuntu / Debian: the .deb from the [latest release](https://github.com/lorek123/dualsense-linux-tools/releases/latest):**
+```
+sudo apt install ./dualsense-linux-tools_*_all.deb    # pulls in numpy, scipy, dualsensectl, PipeWire tools, BlueZ; GTK 4 + libadwaita are recommended
+```
+It installs the udev rule, the pairing helper (`/usr/libexec`, polkit action that asks for your password) and both user services (enabled for every user; they start at your next login, or run `systemctl --user start ds-power ds-stream`). `apt remove dualsense-linux-tools` takes it all out again; your settings in `~/.config/dualsense-linux-tools` stay. Build it yourself with `packaging/deb/build.sh`.
+
+**As a Python package (works on immutable distributions too):**
 ```
 pipx install --system-site-packages .       # or: uv tool install --system-site-packages .
 dualsense-linux-tools setup                       # dry run: shows what it would check, write and enable

@@ -55,3 +55,12 @@ jobs:
           /tmp/clean/bin/pip install -q /tmp/dist/*.whl
           /tmp/clean/bin/dualsense-linux-tools --version
           /tmp/clean/bin/dualsense-linux-tools setup | head -20
+      - name: build the .deb and check its contents
+        run: |
+          packaging/deb/build.sh /tmp/deb
+          dpkg-deb --info /tmp/deb/*.deb
+          dpkg-deb --contents /tmp/deb/*.deb | grep -q usr/libexec/dualsense-pair-helper
+          dpkg-deb --extract /tmp/deb/*.deb /tmp/debx
+          udevadm verify /tmp/debx/usr/lib/udev/rules.d/70-dualsense.rules
+          python3 -c "import xml.dom.minidom as m; m.parse('/tmp/debx/usr/share/polkit-1/actions/local.dualsense.pair.policy')"
+          PYTHONPATH=/tmp/debx/usr/lib/python3/dist-packages python3 -m dualsense_linux_tools --version

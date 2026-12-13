@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --global disable ds-power.service ds-stream.service >/dev/null 2>&1 || true
+    fi
+    if command -v py3clean >/dev/null 2>&1; then
+        py3clean -p dualsense-linux-tools || true
+    fi
+fi
+exit 0

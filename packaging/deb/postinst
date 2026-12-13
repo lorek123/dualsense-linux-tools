@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    if command -v udevadm >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        udevadm control --reload || true
+        udevadm trigger --subsystem-match=hidraw --subsystem-match=usb || true
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --global enable ds-power.service ds-stream.service >/dev/null 2>&1 || true
+    fi
+    if command -v py3compile >/dev/null 2>&1; then
+        py3compile -p dualsense-linux-tools || true
+    fi
+    echo "dualsense-linux-tools: log out and in again (or run: systemctl --user start ds-power ds-stream) to start the services."
+fi
+exit 0

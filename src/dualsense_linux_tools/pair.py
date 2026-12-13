@@ -170,8 +170,10 @@ Version=256
 """)
     dest = f"/var/lib/bluetooth/{adapter}/{pad}"
     if a.install:
-        helper = "/usr/local/libexec/dualsense-pair-helper"      # installed by install.sh --system: no password prompt
-        if os.access(helper, os.X_OK):
+        # /usr/libexec: the .deb; /usr/local/libexec: setup --system / install.sh --system
+        helper = next((h for h in ("/usr/libexec/dualsense-pair-helper", "/usr/local/libexec/dualsense-pair-helper")
+                       if os.access(h, os.X_OK)), None)
+        if helper:
             with open(staged, "rb") as f:
                 r = subprocess.run(["pkexec", helper, adapter, pad], stdin=f)
         else:
