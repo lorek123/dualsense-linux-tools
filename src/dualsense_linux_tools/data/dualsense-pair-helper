@@ -16,6 +16,53 @@ EXPECTED = re.compile(
     r"\[DeviceID\]\nSource=2\nVendor=1356\nProduct=3302\nVersion=256\n")
 
 
+KEY = re.compile(r"^\[LinkKey\]\nKey=([0-9A-F]{32})\nType=(\d+)\n", re.M)
+
+
+def same_pairing(old, new):
+    """True when the stored file already holds this link key and the pad is trusted (bluetoothd adds its own fields, so
+    only the key, its type and Trusted are compared)."""
+    a, b = KEY.search(old), KEY.search(new)
+    return bool(a and b and a.groups() == b.groups() and re.search(r"^Trusted=true$", old, re.M))
+
+
+def install(base, adapter, pad, data, restart):
+    """Write <base>/<adapter>/<pad>/info and call restart(); bluetoothd reads pairings only at start-up.
+    An unchanged pairing is not rewritten and bluetoothd is left alone (no restart, nobody disconnected).
+    If restart() fails the previous file is put back, so the file always matches what the running daemon has loaded."""
+    adir = os.path.join(base, adapter)
+    if not os.path.isdir(adir) or os.path.islink(adir):
+        sys.exit("unknown Bluetooth adapter")
+    pdir = os.path.join(adir, pad)
+    os.makedirs(pdir, mode=0o700, exist_ok=True)
+    if os.path.islink(pdir):
+        sys.exit("refusing: symlink")
+    info = os.path.join(pdir, "info")
+    old = None
+    if os.path.isfile(info) and not os.path.islink(info):
+        with open(info, encoding="ascii", errors="replace") as f:
+            old = f.read()
+        if same_pairing(old, data):
+            return "unchanged"
+    tmp = os.path.join(pdir, ".info.new")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(data)
+    os.replace(tmp, info)
+    try:
+        restart()
+    except Exception:
+        if old is None:
+            os.remove(info)
+        else:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(old)
+            os.replace(tmp, info)
+        raise
+    return "installed"
+
+
 def main():
     if len(sys.argv) != 3 or not all(MAC.fullmatch(x) for x in sys.argv[1:]):
         sys.exit("usage: dualsense-pair-helper ADAPTER_MAC PAD_MAC < info (MACs upper case)")
@@ -23,20 +70,8 @@ def main():
     data = sys.stdin.buffer.read(2048).decode("ascii", "strict")
     if not EXPECTED.fullmatch(data):
         sys.exit("refusing: content is not a DualSense pairing file")
-    adir = os.path.join(BASE, adapter)
-    if not os.path.isdir(adir) or os.path.islink(adir):
-        sys.exit("unknown Bluetooth adapter")
-    pdir = os.path.join(adir, pad)
-    os.makedirs(pdir, mode=0o700, exist_ok=True)
-    if os.path.islink(pdir):
-        sys.exit("refusing: symlink")
-    tmp = os.path.join(pdir, ".info.new")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(data)
-    os.replace(tmp, os.path.join(pdir, "info"))
-    subprocess.run(["/usr/bin/systemctl", "restart", "bluetooth"], check=True)
-    print("installed")
+    print(install(BASE, adapter, pad, data, lambda: subprocess.run(["/usr/bin/systemctl", "restart", "bluetooth"], check=True)))
 
 
-main()
+if __name__ == "__main__":
+    main()

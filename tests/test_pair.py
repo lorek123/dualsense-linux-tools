@@ -44,6 +44,50 @@ class HelperTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(b"not a DualSense pairing file", r.stderr)
 
+    @staticmethod
+    def load_helper():
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader("pair_helper", os.path.join(SRC, "data", "dualsense-pair-helper"))
+        spec = importlib.util.spec_from_loader("pair_helper", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+
+    def pairing(self, key):
+        return ("[General]\nName=DualSense Wireless Controller\nClass=0x002508\nSupportedTechnologies=BR/EDR;\n"
+                "Trusted=true\nBlocked=false\nServices=00001124-0000-1000-8000-00805f9b34fb;00001200-0000-1000-8000-00805f9b34fb;\n\n"
+                f"[LinkKey]\nKey={key}\nType=4\nPINLength=0\n\n[DeviceID]\nSource=2\nVendor=1356\nProduct=3302\nVersion=256\n")
+
+    def test_install_skips_restart_when_unchanged_and_rolls_back_on_failure(self):
+        h = self.load_helper()
+        adapter, pad = "AA:BB:CC:DD:EE:FF", "11:22:33:44:55:66"
+        a, b = self.pairing("0" * 32), self.pairing("F" * 32)
+        self.assertTrue(h.EXPECTED.fullmatch(a))
+        calls = []
+        with tempfile.TemporaryDirectory() as base:
+            os.mkdir(os.path.join(base, adapter))
+            info = os.path.join(base, adapter, pad, "info")
+            self.assertEqual(h.install(base, adapter, pad, a, lambda: calls.append(1)), "installed")
+            self.assertEqual(h.install(base, adapter, pad, a, lambda: calls.append(1)), "unchanged")
+            self.assertEqual(len(calls), 1)                          # the second call did not restart bluetoothd
+            with open(info, "a") as f:                               # bluetoothd adds its own fields: still the same pairing
+                f.write("[ConnectionParameters]\nMinInterval=6\n")
+            self.assertEqual(h.install(base, adapter, pad, a, lambda: calls.append(1)), "unchanged")
+            self.assertEqual(h.install(base, adapter, pad, b, lambda: calls.append(1)), "installed")   # new key
+            self.assertEqual(len(calls), 2)
+
+            def failing():
+                raise OSError("restart failed")
+            with self.assertRaises(OSError):
+                h.install(base, adapter, pad, a, failing)
+            with open(info) as f:
+                self.assertIn("Key=" + "F" * 32, f.read())           # the previous file is back
+            os.remove(info)
+            with self.assertRaises(OSError):
+                h.install(base, adapter, pad, a, failing)
+            self.assertFalse(os.path.exists(info))                   # a first-time failure leaves nothing behind
+
 
 if __name__ == "__main__":
     unittest.main()
