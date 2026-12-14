@@ -88,6 +88,27 @@ class HelperTest(unittest.TestCase):
                 h.install(base, adapter, pad, a, failing)
             self.assertFalse(os.path.exists(info))                   # a first-time failure leaves nothing behind
 
+    def test_install_keeps_the_users_alias(self):
+        h = self.load_helper()
+        adapter, pad = "AA:BB:CC:DD:EE:FF", "11:22:33:44:55:66"
+        with tempfile.TemporaryDirectory() as base:
+            os.mkdir(os.path.join(base, adapter))
+            info = os.path.join(base, adapter, pad, "info")
+            os.makedirs(os.path.dirname(info))
+            with open(info, "w", encoding="utf-8") as f:       # an older pairing that carries the user's name for the pad
+                f.write(self.pairing("0" * 32).replace("Class=", "Alias=Black pad\nClass=", 1))
+            self.assertEqual(h.install(base, adapter, pad, self.pairing("F" * 32), lambda: None), "installed")
+            with open(info, encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("Alias=Black pad\n", text)
+            self.assertIn("Key=" + "F" * 32, text)
+            self.assertEqual(text.count("Alias="), 1)
+            self.assertLess(text.index("Alias="), text.index("[LinkKey]"))   # inside [General]
+
+    def test_alias_with_control_characters_is_not_copied(self):
+        h = self.load_helper()
+        self.assertEqual(h.with_alias("[General]\nAlias=bad\x01name\n", "[General]\nName=X\n"), "[General]\nName=X\n")
+
 
 if __name__ == "__main__":
     unittest.main()

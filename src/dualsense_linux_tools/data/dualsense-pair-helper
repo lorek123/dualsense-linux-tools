@@ -26,6 +26,17 @@ def same_pairing(old, new):
     return bool(a and b and a.groups() == b.groups() and re.search(r"^Trusted=true$", old, re.M))
 
 
+ALIAS = re.compile(r"^Alias=([^\x00-\x1f\x7f]{1,248})$", re.M)
+
+
+def with_alias(old, data):
+    """Keep the name the user gave the pad: a new pairing file would otherwise reset bluetoothd's Alias."""
+    m = ALIAS.search(old or "")
+    if not m or ALIAS.search(data):
+        return data
+    return re.sub(r"^(Name=[^\n]*\n)", lambda n: n.group(1) + m.group(0) + "\n", data, count=1, flags=re.M)
+
+
 def install(base, adapter, pad, data, restart):
     """Write <base>/<adapter>/<pad>/info and call restart(); bluetoothd reads pairings only at start-up.
     An unchanged pairing is not rewritten and bluetoothd is left alone (no restart, nobody disconnected).
@@ -40,14 +51,14 @@ def install(base, adapter, pad, data, restart):
     info = os.path.join(pdir, "info")
     old = None
     if os.path.isfile(info) and not os.path.islink(info):
-        with open(info, encoding="ascii", errors="replace") as f:
+        with open(info, encoding="utf-8", errors="replace") as f:
             old = f.read()
         if same_pairing(old, data):
             return "unchanged"
     tmp = os.path.join(pdir, ".info.new")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(data)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(with_alias(old, data))
     os.replace(tmp, info)
     try:
         restart()
@@ -56,7 +67,7 @@ def install(base, adapter, pad, data, restart):
             os.remove(info)
         else:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, "w") as f:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(old)
             os.replace(tmp, info)
         raise
