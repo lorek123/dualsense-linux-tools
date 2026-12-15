@@ -72,7 +72,7 @@ cable-prefer switch and the unplug/PS reconnect round trip; the GUI test tone; t
 * Why a first BT headphone send once came out silent, and why reconnecting after `bluetoothctl disconnect` once took
   two PS presses.
 * Why the `0x09` read-back showed host `00:00:00:00:00:00` after pairing.
-* Report `0x08` (pair/unpair) was deliberately never sent.
+* Report `0x08` (Bluetooth control): value `0x01` was sent once over USB on the black pad (2026-12-15) and did nothing visible; `0x02` (off/unpair) and `0x11` were deliberately never sent. No USB-side action is known that moves this PC to rank 0 of the pad's host table: only a real Bluetooth connection did. Investigation closed; the GUI shows the host order instead.
 * A stick resting at exactly `0xD4` would be misread as a mic frame by our filter (rare, unhandled).
 
 **Audio quality**
