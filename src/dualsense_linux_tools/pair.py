@@ -71,6 +71,23 @@ def host_table(fd):
     return parse_host_table(b)
 
 
+def backup_host_table(fd, pad):
+    """Save the pad's whole host table (report 0x0B) before anything is written to it; returns the file, or None if the pad
+    does not answer. There is no report to put a table back, but the saved copy shows what was there."""
+    b = bytearray(64)
+    b[0] = 0x0B
+    try:
+        fcntl.ioctl(fd, ioc(len(b), 0x07), b)
+    except OSError as e:
+        print(f"host table  not readable ({e}); only the host address is backed up")
+        return None
+    path = os.path.join(state_dir(), f"backup-hosttable-{pad.replace(':', '')}-{int(time.time())}.json")
+    fdo = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fdo, "w") as f:
+        json.dump({"controller": pad, "report_0b": b.hex()}, f)
+    return path
+
+
 def state_dir():
     home = os.path.expanduser("~" + os.environ["SUDO_USER"]) if os.environ.get("SUDO_USER") else os.path.expanduser("~")
     d = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.join(home, ".local", "state")), "dualsense-linux-tools")
@@ -146,6 +163,10 @@ def main():
     with open(backup, "w") as f:
         json.dump({"controller": pad, "previous_host": cur_host, "report_09": info.hex()}, f)
     print(f"backup       {backup}")
+    if a.apply:                                              # a dry run writes nothing, so it needs no table backup
+        table = backup_host_table(fd, pad)
+        if table:
+            print(f"host table   {table}")
 
     key = os.urandom(16)
     rep = bytearray(27)   # the USB descriptor declares 26 payload bytes; the last 4 are unknown, sent as zero

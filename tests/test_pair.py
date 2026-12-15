@@ -1,5 +1,6 @@
 """Hardware-free tests: pairing marker logic and the root helper's refusal paths."""
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -108,6 +109,49 @@ class HelperTest(unittest.TestCase):
     def test_alias_with_control_characters_is_not_copied(self):
         h = self.load_helper()
         self.assertEqual(h.with_alias("[General]\nAlias=bad\x01name\n", "[General]\nName=X\n"), "[General]\nName=X\n")
+
+
+class HostTableBackupTest(unittest.TestCase):
+    def setUp(self):
+        if os.path.dirname(SRC) not in sys.path:
+            sys.path.insert(0, os.path.dirname(SRC))
+        from dualsense_linux_tools import pair
+        self.P = pair
+
+    def test_saves_the_table_with_private_permissions(self):
+        P = self.P
+        with tempfile.TemporaryDirectory() as d:
+            old_ioctl, old_env = P.fcntl.ioctl, os.environ.get("XDG_STATE_HOME")
+            os.environ["XDG_STATE_HOME"] = d
+
+            def fake(fd, req, buf):
+                buf[1:7] = bytes.fromhex("aabbccddeeff")
+            P.fcntl.ioctl = fake
+            try:
+                path = P.backup_host_table(0, "FF:EE:DD:CC:BB:AA")
+            finally:
+                P.fcntl.ioctl = old_ioctl
+                if old_env is None:
+                    os.environ.pop("XDG_STATE_HOME")
+                else:
+                    os.environ["XDG_STATE_HOME"] = old_env
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            with open(path) as f:
+                data = json.load(f)
+            self.assertEqual(data["controller"], "FF:EE:DD:CC:BB:AA")
+            self.assertEqual(data["report_0b"][:2], "0b")
+
+    def test_unreadable_table_is_reported_not_fatal(self):
+        P = self.P
+        old = P.fcntl.ioctl
+
+        def broken(*_):
+            raise OSError(32, "Broken pipe")
+        P.fcntl.ioctl = broken
+        try:
+            self.assertIsNone(P.backup_host_table(0, "FF:EE:DD:CC:BB:AA"))
+        finally:
+            P.fcntl.ioctl = old
 
 
 if __name__ == "__main__":
