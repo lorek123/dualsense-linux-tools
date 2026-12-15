@@ -155,5 +155,31 @@ class DescribeHostsTest(unittest.TestCase):
         self.assertIsNone(self.d(None, "AA:00:00:00:00:01")[1])
 
 
+class MuteButtonTest(unittest.TestCase):
+    def test_edge_detection_for_both_transports(self):
+        for byte in (DP.BT_MUTE_BYTE, DP.USB_MUTE_BYTE):
+            up, down = bytes(78), bytearray(78)
+            down[byte] = DP.MUTE_BIT
+            self.assertTrue(DP.mute_pressed(up, bytes(down), byte))
+            self.assertFalse(DP.mute_pressed(bytes(down), bytes(down), byte))      # held
+            self.assertFalse(DP.mute_pressed(bytes(down), up, byte))               # released
+            self.assertFalse(DP.mute_pressed(None, bytes(down), byte))             # first report
+
+    def test_other_buttons_do_not_count(self):
+        up, other = bytes(78), bytearray(78)
+        other[DP.USB_MUTE_BYTE] = 0x03
+        self.assertFalse(DP.mute_pressed(up, bytes(other), DP.USB_MUTE_BYTE))
+
+    def test_read_state_missing_is_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            old, DP.MUTE_STATE = DP.MUTE_STATE, os.path.join(d, "ds-muted")
+            try:
+                self.assertIsNone(DP.read_mute_state("aa:bb:cc:11:22:33"))
+                DP.write_mute_state("aa:bb:cc:11:22:33", True)
+                self.assertTrue(DP.read_mute_state("aa:bb:cc:11:22:33"))
+            finally:
+                DP.MUTE_STATE = old
+
+
 if __name__ == "__main__":
     unittest.main()

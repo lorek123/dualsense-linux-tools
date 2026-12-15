@@ -305,6 +305,23 @@ def usb_mic_node(card=None):
     return None
 
 
+MUTE_BIT = 0x04
+BT_MUTE_BYTE, USB_MUTE_BYTE = 11, 10   # ButtonMute is bit 2 of byte 9 of the state: after 2 header bytes in 0x31 (BT), after 1 in 0x01 (USB)
+
+
+def mute_pressed(prev, d, byte):
+    """The mute button went down between two input reports."""
+    return prev is not None and bool(d[byte] & MUTE_BIT) and not (prev[byte] & MUTE_BIT)
+
+
+def read_mute_state(mac=None):
+    try:
+        with open(mute_state_file(mac)) as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return None
+
+
 def mute_state_file(mac=None):
     return f"{MUTE_STATE}-{pad_tag(mac)}" if mac else MUTE_STATE
 
@@ -330,6 +347,42 @@ def mute_mic(a, usb=False, mac=None, card=None):
             ctl_cmd = ["wpctl", "set-mute", str(node), "1"]
             print("  $", *ctl_cmd, flush=True)
             subprocess.run(ctl_cmd, check=False)
+
+
+def cable_mute_watch(a, mac, usbdir):
+    """Mute button of a pad on a cable (the Bluetooth session is not running then): toggles the mute LED, the state file and the
+    PipeWire microphone source, so the LED always says what the mic is doing. Ends when the pad leaves the cable."""
+    node, card = usb_hidraw_of(usbdir), usb_alsa_card(usbdir)
+    if not node:
+        return
+    muted = read_mute_state(mac)
+    muted = a.mic_muted if muted is None else muted
+    try:
+        fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return
+    prev = None
+    try:
+        while True:
+            if select.select([fd], [], [], 1.0)[0]:
+                try:
+                    d = os.read(fd, 1024)
+                except OSError:
+                    break
+                if d[0] == 0x01 and len(d) == 64:
+                    if mute_pressed(prev, d, USB_MUTE_BYTE):
+                        muted = not muted
+                        print(f"mute button (cable, {mac}): {'muted' if muted else 'unmuted'}", flush=True)
+                        ctl("microphone-led", "on" if muted else "off", run=a.run, mac=mac)
+                        write_mute_state(mac, muted)
+                        src = usb_mic_node(card)
+                        if src is not None and a.run:
+                            subprocess.run(["wpctl", "set-mute", str(src), "1" if muted else "0"], check=False)
+                    prev = d
+            elif not os.path.exists(node):
+                break
+    finally:
+        os.close(fd)
 
 
 def auto_pair(a, mac, node):
@@ -379,6 +432,7 @@ def main():
     a.max_seconds_deadline = time.monotonic() + a.max_seconds
     sessions = {}
     uev = Uevents()
+    cable_watchers = {}
     mic_done, pair_tried, light_done = set(), set(), set()                     # cable pads handled during this plug-in
     while True:
         if a.max_seconds and time.monotonic() > a.max_seconds_deadline:
@@ -398,6 +452,9 @@ def main():
             elif node and a.auto_pair and mac not in pair_tried:
                 pair_tried.add(mac)
                 auto_pair(a, mac, node)
+            if node and not cable_watchers.get(mac, threading.Thread()).is_alive():
+                cable_watchers[mac] = threading.Thread(target=cable_mute_watch, args=(a, mac, d), daemon=True)
+                cable_watchers[mac].start()
         if cable or unknown:
             prefer_usb(a)
             cable, unknown = cable_pads()
@@ -520,7 +577,7 @@ def session(a, dev, mac=None):
             except OSError:
                 break
             if d[0] == 0x31 and len(d) == 78 and d[3] != 0xD4:
-                if prev is not None and (d[11] & 4) and not (prev[11] & 4):     # mute button pressed
+                if mute_pressed(prev, d, BT_MUTE_BYTE):
                     muted = not muted
                     print(f"mute button: {'muted' if muted else 'unmuted'}", flush=True)
                     ctl("microphone-led", "on" if muted else "off", run=a.run, mac=mac)       # LED lit = muted
