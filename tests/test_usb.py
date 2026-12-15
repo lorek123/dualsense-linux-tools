@@ -181,5 +181,21 @@ class MuteButtonTest(unittest.TestCase):
                 DP.MUTE_STATE = old
 
 
+class UdevRuleTest(unittest.TestCase):
+    def test_detects_a_rule_that_grants_access(self):
+        from dualsense_linux_tools import setup_cmd
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(setup_cmd.udev_rule_present((d, os.path.join(d, "missing"))))
+            with open(os.path.join(d, "60-other.rules"), "w") as f:
+                f.write('ATTRS{idVendor}=="054c", ATTRS{idProduct}=="09cc", TAG+="uaccess"\n')
+            self.assertFalse(setup_cmd.udev_rule_present((d,)))                  # another product
+            with open(os.path.join(d, "60-steam.rules"), "w") as f:
+                f.write('ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0CE6", TAG+="uaccess"\n')
+            self.assertTrue(setup_cmd.udev_rule_present((d,)))
+            with open(os.path.join(d, "60-steam.rules"), "w") as f:
+                f.write('ATTRS{idProduct}=="0ce6", MODE="0666"\n')
+            self.assertFalse(setup_cmd.udev_rule_present((d,)))                  # no uaccess tag
+
+
 if __name__ == "__main__":
     unittest.main()

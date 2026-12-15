@@ -124,6 +124,24 @@ def desktop_entry(hidden):
             "X-GNOME-UsesNotifications=true\n")
 
 
+def udev_rule_present(dirs=("/etc/udev/rules.d", "/usr/lib/udev/rules.d", "/lib/udev/rules.d")):
+    """Our rule, or any other rule that gives the user access to the pad (Steam's rules on Bazzite and SteamOS)."""
+    for d in dirs:
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            try:
+                with open(os.path.join(d, n), errors="replace") as f:
+                    text = f.read().lower()
+            except OSError:
+                continue
+            if n.endswith(".rules") and "0ce6" in text and "uaccess" in text:
+                return True
+    return False
+
+
 def read_only(path):
     out = subprocess.run(["findmnt", "-no", "OPTIONS", "-T", path], capture_output=True, text=True).stdout
     return "ro" in out.strip().replace("\n", ",").split(",")
@@ -221,8 +239,8 @@ def main():
 
     if a.system:
         install_system(r)
-    elif not os.path.exists("/etc/udev/rules.d/70-dualsense.rules"):
-        print("-- note: no udev rule installed; hidraw needs root without it. Re-run with --system.")
+    elif not udev_rule_present():
+        print("-- note: no udev rule gives your user access to the pad; hidraw needs root without it. Re-run with --system.")
 
     migrate_old_names(r)
     print("-- user services")
