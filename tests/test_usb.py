@@ -1,6 +1,7 @@
 """Hardware-free tests for the multi-cable helpers in ds_power."""
 import ctypes
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -198,6 +199,141 @@ class UdevRuleTest(unittest.TestCase):
                 f.write('ATTRS{idProduct}=="0ce6", MODE="0666"\n')
             self.assertFalse(setup_cmd.udev_rule_present((d,)))                  # no uaccess tag
 
+
+class PolkitRuleTest(unittest.TestCase):
+    def test_rule_is_for_one_user_and_one_helper_and_needs_no_session(self):
+        from dualsense_linux_tools import setup_cmd
+        rule = setup_cmd.polkit_rule("lorek", "/usr/local/libexec/dualsense-pair-helper")
+        self.assertIn('subject.user != "lorek"', rule)
+        self.assertIn('["/usr/local/libexec/dualsense-pair-helper"].indexOf(action.lookup("program")) >= 0', rule)
+        self.assertIn('"local.dualsense.pair"', rule)
+        self.assertNotIn("subject.local", rule)                     # the service has no login session
+        self.assertNotIn("subject.active", rule)
+
+    def test_rule_names_the_real_path_too_because_pkexec_resolves_symlinks(self):
+        from dualsense_linux_tools import setup_cmd
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "var", "usrlocal", "libexec")
+            os.makedirs(real)
+            open(os.path.join(real, "dualsense-pair-helper"), "w").close()
+            os.symlink(os.path.join(d, "var", "usrlocal"), os.path.join(d, "local"))      # like /usr/local on Bazzite
+            via_link = os.path.join(d, "local", "libexec", "dualsense-pair-helper")
+            rule = setup_cmd.polkit_rule("lorek", via_link)
+        self.assertIn(json.dumps(via_link), rule)
+        self.assertIn(json.dumps(os.path.join(os.path.realpath(d), "var", "usrlocal", "libexec", "dualsense-pair-helper")), rule)
+
+    def test_odd_user_names_are_refused(self):
+        from dualsense_linux_tools import setup_cmd
+        for bad in ('x"; evil(); "', "a b", "", "Root", "a\nb"):
+            with self.assertRaises(SystemExit):
+                setup_cmd.polkit_rule(bad, "/h")
+
+
+class PackagedInstallTest(unittest.TestCase):
+    def test_system_step_on_a_deb_install_adds_only_the_polkit_rule(self):
+        import contextlib
+        import io
+        from dualsense_linux_tools import setup_cmd
+        with tempfile.TemporaryDirectory() as d:
+            fake = os.path.join(d, "dualsense-pair-helper")
+            open(fake, "w").close()
+            old, setup_cmd.PACKAGED_HELPER = setup_cmd.PACKAGED_HELPER, fake
+            out = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out):
+                    setup_cmd.install_system(setup_cmd.Runner(False))          # dry run: prints, changes nothing
+            finally:
+                setup_cmd.PACKAGED_HELPER = old
+        text = out.getvalue()
+        self.assertIn("packaged install found", text)
+        self.assertIn("49-dualsense-pair.rules", text)
+        self.assertNotIn("70-dualsense.rules", text)
+        self.assertNotIn("/usr/local/libexec", text)
+        self.assertNotIn("local.dualsense.pair.policy", text)
+
+
+class RuleFileTest(unittest.TestCase):
+    def setUp(self):
+        from dualsense_linux_tools import setup_cmd
+        self.S = setup_cmd
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "49-dualsense-pair.rules")
+        self.opt_out = os.path.join(self.tmp.name, "no-polkit-rule")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, user):
+        return self.S.write_rule_file(user, "/usr/libexec/dualsense-pair-helper", self.path, self.opt_out)
+
+    def test_writes_the_rule_once_for_the_installing_user(self):
+        self.assertTrue(self.write("lorek"))
+        with open(self.path) as f:
+            text = f.read()
+        self.assertIn('subject.user != "lorek"', text)
+        self.assertIn("Written by dualsense-linux-tools", text)              # the marker postrm looks for
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o644)
+        self.assertFalse(os.path.exists(self.path + ".tmp"))
+        self.assertFalse(self.write("someone-else"))                         # never over an existing file
+        with open(self.path) as f:
+            self.assertIn('"lorek"', f.read())
+
+    def test_not_for_root_not_when_opted_out_not_without_a_rules_folder(self):
+        self.assertFalse(self.write("root"))
+        open(self.opt_out, "w").close()
+        self.assertFalse(self.write("lorek"))
+        self.assertFalse(os.path.exists(self.path))
+        os.remove(self.opt_out)
+        self.assertFalse(self.S.write_rule_file("lorek", "/h", os.path.join(self.tmp.name, "missing", "r.rules"), self.opt_out))
+
+    def test_odd_user_name_writes_nothing(self):
+        with self.assertRaises(SystemExit):
+            self.write('x"; bad(); "')
+        self.assertFalse(os.path.exists(self.path))
+
+
+class RootBatchTest(unittest.TestCase):
+    def test_all_root_steps_run_in_one_privileged_call(self):
+        import contextlib
+        import io
+        import types
+        from dualsense_linux_tools import setup_cmd
+        calls = []
+        real_run = setup_cmd.subprocess.run
+        setup_cmd.subprocess.run = lambda cmd, **kw: (calls.append(cmd), types.SimpleNamespace(returncode=0))[1]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                setup_cmd.run_root(setup_cmd.Runner(True), "pkexec", [["install", "-m", "0644", "a b", "/x"], ["udevadm", "control", "--reload"]])
+        finally:
+            setup_cmd.subprocess.run = real_run
+        self.assertEqual(len(calls), 1)                                      # one prompt, not one per command
+        self.assertEqual(calls[0][:3], ["pkexec", "sh", "-c"])
+        self.assertEqual(calls[0][3], "install -m 0644 'a b' /x && udevadm control --reload")
+
+    def test_a_failing_step_stops_and_is_reported(self):
+        import contextlib
+        import io
+        import types
+        from dualsense_linux_tools import setup_cmd
+        real_run = setup_cmd.subprocess.run
+        setup_cmd.subprocess.run = lambda cmd, **kw: types.SimpleNamespace(returncode=126)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                setup_cmd.run_root(setup_cmd.Runner(True), "pkexec", [["false"]])
+        finally:
+            setup_cmd.subprocess.run = real_run
+
+    def test_dry_run_runs_nothing(self):
+        import contextlib
+        import io
+        from dualsense_linux_tools import setup_cmd
+        real_run = setup_cmd.subprocess.run
+        setup_cmd.subprocess.run = lambda *a, **k: self.fail("must not run in a dry run")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                setup_cmd.run_root(setup_cmd.Runner(False), "pkexec", [["false"]])
+        finally:
+            setup_cmd.subprocess.run = real_run
 
 
 class AutoPairTimeoutTest(unittest.TestCase):

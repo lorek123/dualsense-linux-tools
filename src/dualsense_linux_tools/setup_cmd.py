@@ -8,6 +8,8 @@ import ctypes.util
 import importlib.util
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,6 +24,9 @@ PWCONF = os.path.join(CONF, "pipewire", "pipewire.conf.d")
 APPCONF = os.path.join(CONF, "dualsense-linux-tools")
 SERVICES = ("ds-power.service", "ds-stream.service")
 HELPER = "/usr/local/libexec/dualsense-pair-helper"
+PACKAGED_HELPER = "/usr/libexec/dualsense-pair-helper"      # the .deb puts the helper, its polkit action and the udev rule here
+RULE_FILE = "/etc/polkit-1/rules.d/49-dualsense-pair.rules"
+RULE_OPT_OUT = "/etc/dualsense-linux-tools/no-polkit-rule"   # an empty file here stops the .deb from writing the rule
 
 SINK = """# Virtual output "{desc}": apps play here, ds_stream sends it to the pad.
 context.objects = [
@@ -147,36 +152,90 @@ def read_only(path):
     return "ro" in out.strip().replace("\n", ",").split(",")
 
 
+def polkit_rule(user, helper):
+    """Approve the pairing helper for `user` without a password, also for processes outside a login session (the ds-power
+    service). Safe only because the helper itself refuses anything but a DualSense that is attached by USB right now."""
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]*\$?", user):
+        sys.exit(f"refusing to write a polkit rule for the odd user name {user!r}")
+    # pkexec reports the REAL path of the program to polkit (checked: a call through a symlink matches a rule for the target), and
+    # /usr/local is a symlink to /var/usrlocal on Fedora Atomic/Bazzite: name both, or the rule never matches there.
+    programs = ", ".join(json.dumps(p) for p in sorted({helper, os.path.realpath(helper)}))
+    return ("// Written by dualsense-linux-tools (setup --system, or the .deb's postinst): the pairing helper may run for this user without a password.\n"
+            "polkit.addRule(function(action, subject) {\n"
+            f'  if (subject.user != "{user}") return;\n'
+            '  if (action.id == "local.dualsense.pair" ||\n'
+            f'      (action.id == "org.freedesktop.policykit.exec" && [{programs}].indexOf(action.lookup("program")) >= 0))\n'
+            "    return polkit.Result.YES;\n"
+            "});\n")
+
+
+def write_rule_file(user, helper=PACKAGED_HELPER, path=RULE_FILE, opt_out=RULE_OPT_OUT):
+    """.deb postinst: write the polkit rule for the user who installed the package (never for root, never over an existing
+    file, never when the opt-out file exists). Returns True when it wrote the file."""
+    if user == "root" or os.path.exists(opt_out) or os.path.exists(path) or not os.path.isdir(os.path.dirname(path)):
+        return False
+    text = polkit_rule(user, helper)                    # refuses odd user names
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+    return True
+
+
+def run_root(r, priv, cmds):
+    """Run the commands as root in ONE privileged call, so the user is asked for a password once, not once per command.
+    They run in order and stop at the first failure."""
+    for c in cmds:
+        print("  # as root:", shlex.join(c))
+    if r.apply and cmds:
+        rc = subprocess.run([priv, "sh", "-c", " && ".join(shlex.join(c) for c in cmds)]).returncode
+        if rc:
+            sys.exit(f"the privileged step failed ({rc}); commands after the failing one were not run")
+
+
+def polkit_rule_cmds(helper, tmp):
+    """Command that installs the user's polkit rule. It is needed for the ds-power service, which has no login session (so no
+    action default could approve it). The rule text goes to a temp file listed in `tmp`, which the caller removes."""
+    if not os.path.isdir("/etc/polkit-1/rules.d"):
+        print("   no /etc/polkit-1/rules.d: no polkit rule written; pairing from the service will need a password it cannot ask for")
+        return []
+    user = os.environ.get("USER") or os.getlogin()
+    print(f"   polkit rule: the helper runs for {user} without a password (it only accepts a DualSense attached by USB)")
+    with tempfile.NamedTemporaryFile("w", suffix=".rules", delete=False) as t:
+        t.write(polkit_rule(user, helper))
+    tmp.append(t.name)
+    return [["install", "-m", "0644", "-o", "root", "-g", "root", t.name, "/etc/polkit-1/rules.d/49-dualsense-pair.rules"]]
+
+
 def install_system(r):
-    """udev rule, pairing helper and polkit rule/action: needs root once."""
+    """udev rule, pairing helper and polkit rule/action: needs root once, and asks for the password once."""
     priv = shutil.which("pkexec") or shutil.which("sudo")
     if not priv:
         sys.exit("--system needs pkexec or sudo")
-    print("-- udev rule (hidraw access for your user, needs root)")
-    r.run(priv, "install", "-m", "0644", os.path.join(DATA_DIR, "70-dualsense.rules"), "/etc/udev/rules.d/70-dualsense.rules")
-    r.run(priv, "udevadm", "control", "--reload")
-    r.run(priv, "udevadm", "trigger", "--subsystem-match=hidraw")
-    print("-- pairing helper (USB pairing and auto-pair install the BlueZ pairing without a password prompt)")
-    r.run(priv, "install", "-D", "-m", "0755", "-o", "root", "-g", "root",
-          os.path.join(DATA_DIR, "dualsense-pair-helper"), HELPER)
-    actions = "/usr/share/polkit-1/actions"
-    if not read_only(actions):
-        r.run(priv, "install", "-m", "0644", "-o", "root", "-g", "root",
-              os.path.join(DATA_DIR, "local.dualsense.pair.policy"), actions + "/local.dualsense.pair.policy")
-    elif os.path.isdir("/etc/polkit-1/rules.d"):    # immutable /usr (Bazzite, Silverblue): a rules file instead of an action
-        user = os.environ.get("USER") or os.getlogin()
-        print(f"   /usr is read-only: using a polkit rule for user {user} instead of an action file")
-        rule = ('polkit.addRule(function(action, subject) {\n'
-                f'  if (action.id == "org.freedesktop.policykit.exec" && action.lookup("program") == "{HELPER}"\n'
-                f'      && subject.user == "{user}" && subject.local) return polkit.Result.YES;\n'
-                '});\n')
-        with tempfile.NamedTemporaryFile("w", suffix=".rules", delete=False) as t:
-            t.write(rule)
-        try:
-            r.run(priv, "install", "-m", "0644", "-o", "root", "-g", "root", t.name,
-                  "/etc/polkit-1/rules.d/49-dualsense-pair.rules")
-        finally:
-            os.remove(t.name)
+    tmp, cmds = [], []
+    try:
+        if os.path.exists(PACKAGED_HELPER):              # .deb install: do not put a second copy next to the packaged one
+            print(f"-- packaged install found ({PACKAGED_HELPER}): udev rule, helper and polkit action are the package's; adding only the polkit rule")
+            cmds += polkit_rule_cmds(PACKAGED_HELPER, tmp)
+        else:
+            print("-- udev rule, pairing helper, polkit action/rule (one root step: the password is asked once)")
+            cmds += [["install", "-m", "0644", os.path.join(DATA_DIR, "70-dualsense.rules"), "/etc/udev/rules.d/70-dualsense.rules"],
+                     ["udevadm", "control", "--reload"],
+                     ["udevadm", "trigger", "--subsystem-match=hidraw"],
+                     ["install", "-D", "-m", "0755", "-o", "root", "-g", "root",
+                      os.path.join(DATA_DIR, "dualsense-pair-helper"), HELPER]]
+            actions = "/usr/share/polkit-1/actions"
+            if not read_only(actions):
+                cmds.append(["install", "-m", "0644", "-o", "root", "-g", "root",
+                             os.path.join(DATA_DIR, "local.dualsense.pair.policy"), actions + "/local.dualsense.pair.policy"])
+            else:
+                print("   /usr is read-only: no polkit action file; the rule below approves the helper by its path")
+            cmds += polkit_rule_cmds(HELPER, tmp)
+        run_root(r, priv, cmds)
+    finally:
+        for t in tmp:
+            os.remove(t)
 
 
 def migrate_old_names(r):

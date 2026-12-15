@@ -105,12 +105,15 @@ if [ $SYSTEM = 1 ]; then
   run $SUDO install -D -m 0755 -o root -g root "$DIR/src/dualsense_linux_tools/data/dualsense-pair-helper" /usr/local/libexec/dualsense-pair-helper
   if [ -z "$(findmnt -no OPTIONS -T /usr/share/polkit-1/actions 2>/dev/null | tr , '\n' | grep -x ro || true)" ]; then
     run $SUDO install -m 0644 -o root -g root "$DIR/src/dualsense_linux_tools/data/local.dualsense.pair.policy" /usr/share/polkit-1/actions/local.dualsense.pair.policy
-  elif [ -d /etc/polkit-1/rules.d ]; then                 # immutable /usr (Bazzite, Silverblue): use a rules file instead of an action
-    echo "   /usr is read-only: using a polkit rule for user $(id -un) instead of an action file"
+  fi
+  if [ -d /etc/polkit-1/rules.d ]; then   # approve the helper for this user, also for the ds-power service (it has no login session)
+    echo "   polkit rule: the helper runs for $(id -un) without a password (it only accepts a DualSense attached by USB)"
     RULE=$(mktemp)
     printf '%s\n' 'polkit.addRule(function(action, subject) {' \
-      '  if (action.id == "org.freedesktop.policykit.exec" && action.lookup("program") == "/usr/local/libexec/dualsense-pair-helper"' \
-      "      && subject.user == \"$(id -un)\" && subject.local) return polkit.Result.YES;" '});' > "$RULE"
+      "  if (subject.user != \"$(id -un)\") return;" \
+      '  if (action.id == "local.dualsense.pair" ||' \
+      '      (action.id == "org.freedesktop.policykit.exec" && action.lookup("program") == "/usr/local/libexec/dualsense-pair-helper"))' \
+      '    return polkit.Result.YES;' '});' > "$RULE"
     run $SUDO install -m 0644 -o root -g root "$RULE" /etc/polkit-1/rules.d/49-dualsense-pair.rules
     rm -f "$RULE"
   fi

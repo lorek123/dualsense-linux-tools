@@ -4,5 +4,10 @@ if [ "$1" = remove ] || [ "$1" = purge ]; then
     if command -v udevadm >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
         udevadm control --reload || true
     fi
+    # the polkit rule written by postinst (only when it carries our marker: a file the user made by hand stays)
+    rule=/etc/polkit-1/rules.d/49-dualsense-pair.rules
+    if [ -f "$rule" ] && grep -q "Written by dualsense-linux-tools" "$rule"; then
+        rm -f "$rule"
+    fi
 fi
 exit 0
