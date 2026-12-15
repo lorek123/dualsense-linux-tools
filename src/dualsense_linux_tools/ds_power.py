@@ -9,12 +9,12 @@ buttons, triggers and sticks moved past the threshold count as activity.
   idle > --off-after     : dualsensectl power-off (press PS to wake)
 Dry-run by default; pass --run to act. --off-after 0 disables power-off.
 """
-import argparse, ctypes, glob, os, select, subprocess, sys, threading, time
+import argparse, ctypes, glob, os, select, socket, subprocess, sys, threading, time
 
 STICK = (2, 3, 4, 5)       # LX LY RX RY in the 0x31 report (byte 1 is a rolling counter)
 BUTTONS = (9, 10, 11)      # dpad/face, shoulders/sticks, PS/touchpad/mute
 TRIG = (6, 7)
-MUTE_STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ds-muted")   # "1" when the mute LED is lit
+MUTE_STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ds-muted")   # per pad: ds-muted-<tag>, "1" when the mute LED is lit
 BUSY = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ds-busy")
 
 
@@ -305,6 +305,15 @@ def usb_mic_node(card=None):
     return None
 
 
+def mute_state_file(mac=None):
+    return f"{MUTE_STATE}-{pad_tag(mac)}" if mac else MUTE_STATE
+
+
+def write_mute_state(mac, muted):
+    with open(mute_state_file(mac), "w") as f:
+        f.write("1" if muted else "0")
+
+
 def mute_mic(a, usb=False, mac=None, card=None):
     """Mic off by default: stream disabled, mute LED lit, and over USB the PipeWire source muted."""
     print("microphone: disabled by default (press the pad's mute button only changes the LED; apps can enable the mic)", flush=True)
@@ -314,7 +323,7 @@ def mute_mic(a, usb=False, mac=None, card=None):
                 break
             time.sleep(1.0)
     if a.run:
-        open(MUTE_STATE, "w").write("1")
+        write_mute_state(mac, True)
     if usb and a.run:
         node = usb_mic_node(card)
         if node is not None:
@@ -369,15 +378,20 @@ def main():
     a = ap.parse_args()
     a.max_seconds_deadline = time.monotonic() + a.max_seconds
     sessions = {}
-    mic_done, pair_tried = set(), set()                      # cable pads handled during this plug-in
+    uev = Uevents()
+    mic_done, pair_tried, light_done = set(), set(), set()                     # cable pads handled during this plug-in
     while True:
         if a.max_seconds and time.monotonic() > a.max_seconds_deadline:
             return
         cable, unknown = cable_pads()
         mic_done &= set(cable)
+        light_done &= set(cable)
         pair_tried &= set(cable)
         for mac, d in cable.items():                         # per cable pad, once its USB input interface is up
             node = usb_hidraw_of(d)
+            if node and mac not in light_done:
+                light_done.add(mac)
+                apply_saved_colour(a, mac)
             if node and a.mic_muted and mac not in mic_done:
                 mic_done.add(mac)
                 mute_mic(a, usb=True, mac=mac, card=usb_alsa_card(d))
@@ -394,7 +408,7 @@ def main():
             if t is None or not t.is_alive():
                 t = sessions[mac] = threading.Thread(target=run_session, args=(a, dev, mac), daemon=True)
                 t.start()
-        time.sleep(2)
+        uev.wait(2)
 
 
 def run_session(a, dev, mac):
@@ -413,12 +427,60 @@ def busy(max_age=5.0, mac=None):
     return False
 
 
+def saved_colour(mac=None):
+    """[r, g, b, brightness] chosen in the GUI for this pad (else the old single colour), or None for the pad's own default."""
+    cfg = load_config()
+    lb = (cfg.get("lightbars") or {}).get((mac or "").lower()) or cfg.get("lightbar")
+    return list(lb) if lb and len(lb) == 4 else None
+
+
+def apply_saved_colour(a, mac=None):
+    """Give a pad that just connected (Bluetooth or cable) its saved colour instead of the blue it starts with.
+    Sent at once (retried while the pad is not ready to take output yet) and once more shortly after, in case the
+    driver or the pad sets its own colour a moment later."""
+    lb = saved_colour(mac)
+    if not lb:
+        return
+    args = ("lightbar", *[str(int(v)) for v in lb])
+    for _ in range(5):
+        if ctl(*args, run=a.run, mac=mac) == 0:
+            break
+        time.sleep(0.3)
+    threading.Timer(0.8, ctl, args=args, kwargs={"run": a.run, "mac": mac}).start()
+
+
+class Uevents:
+    """Wakes the main loop when a DualSense appears or goes (kernel uevent for hidraw or USB), so a new pad is seen within
+    milliseconds instead of at the next 2 s poll. Without the netlink socket it degrades to plain waiting."""
+    def __init__(self):
+        self.event = threading.Event()
+        try:
+            self.sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW | socket.SOCK_CLOEXEC, 15)   # NETLINK_KOBJECT_UEVENT
+            self.sock.bind((0, 1))                                                                    # group 1: kernel events
+        except OSError:
+            self.sock = None
+            return
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            try:
+                msg = self.sock.recv(8192)
+            except OSError:
+                return
+            if b"054C:0CE6" in msg or b"PRODUCT=54c/ce6/" in msg:
+                self.event.set()
+
+    def wait(self, timeout):
+        self.event.wait(timeout)
+        self.event.clear()
+
+
 def restore(a, mac=None):
     """Undo the idle dimming; returns the new value of `dimmed`."""
     print("activity: restoring lightbar and LEDs", flush=True)
-    cfg = load_config()                                # colour chosen in the GUI (per pad), else the pad's default
-    lb = (cfg.get("lightbars") or {}).get((mac or "").lower()) or cfg.get("lightbar")
-    if lb and len(lb) == 4:
+    lb = saved_colour(mac)                             # colour chosen in the GUI (per pad), else the pad's default
+    if lb:
         ctl("lightbar", *[str(int(v)) for v in lb], run=a.run, mac=mac)
     else:
         ctl("lightbar", "on", run=a.run, mac=mac)
@@ -429,9 +491,12 @@ def restore(a, mac=None):
 def session(a, dev, mac=None):
     fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
     prev, last, dimmed, muted = None, time.monotonic(), False, False
+    apply_saved_colour(a, mac)                           # first: it is the part you see
     if a.mic_muted:
         mute_mic(a, mac=mac)
         muted = True
+    elif a.run:
+        write_mute_state(mac, False)
     last_usb = 0.0
     t0 = last
     print(f"watching {dev} ({mac or 'unknown address'}): dim after {a.dim_after:.0f}s, power off after {a.off_after:.0f}s"
@@ -459,7 +524,7 @@ def session(a, dev, mac=None):
                     muted = not muted
                     print(f"mute button: {'muted' if muted else 'unmuted'}", flush=True)
                     ctl("microphone-led", "on" if muted else "off", run=a.run, mac=mac)       # LED lit = muted
-                    open(MUTE_STATE, "w").write("1" if muted else "0")
+                    write_mute_state(mac, muted)
                 if active(prev, d, a.dead):
                     last = now
                     if dimmed:
@@ -477,6 +542,11 @@ def session(a, dev, mac=None):
             ctl("power-off", run=a.run, mac=mac)
             break
     os.close(fd)
+    if mac not in cable_pads()[0]:                           # on a cable the USB path owns the state
+        try:
+            os.remove(mute_state_file(mac))                  # the pad is gone: its mute state is no longer known
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

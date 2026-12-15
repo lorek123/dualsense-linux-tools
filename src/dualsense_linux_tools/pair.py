@@ -52,6 +52,25 @@ def adapter_addr():
     sys.exit("No Bluetooth adapter found via bluetoothctl.")
 
 
+def parse_host_table(b):
+    """Hosts in a feature report 0x0B buffer, most recently used first: [MAC, ...].
+    Four entries of [rank][host address, little endian] follow the 10-byte header; an all-zero address is an empty slot."""
+    entries = [(b[10 + i * 7], mac(b[11 + i * 7:17 + i * 7])) for i in range(4) if any(b[11 + i * 7:17 + i * 7])]
+    order = []
+    for _, m in sorted(entries):
+        if m not in order:                                   # the same host can occupy two slots
+            order.append(m)
+    return order
+
+
+def host_table(fd):
+    """Read report 0x0B from a USB pad (read-only)."""
+    b = bytearray(64)
+    b[0] = 0x0B
+    fcntl.ioctl(fd, ioc(len(b), 0x07), b)
+    return parse_host_table(b)
+
+
 def state_dir():
     home = os.path.expanduser("~" + os.environ["SUDO_USER"]) if os.environ.get("SUDO_USER") else os.path.expanduser("~")
     d = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.join(home, ".local", "state")), "dualsense-linux-tools")

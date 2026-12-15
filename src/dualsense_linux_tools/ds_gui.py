@@ -9,7 +9,7 @@ AppIndicator extension) and raises notifications for connect/disconnect and low 
   python3 ds_gui.py --hidden   start in the tray (used by autostart)
   python3 ds_gui.py --shots DIR  render each page to DIR/<page>.png and exit (testing)
 """
-import json, os, subprocess, sys, threading
+import json, os, subprocess, sys, threading, time
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -17,6 +17,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from .paths import launcher
 from . import ds_power as DP
+from . import pair as PAIR
 
 APP_ID = "local.dualsense.Control"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "dualsense-linux-tools")
@@ -99,18 +100,70 @@ def battery_alerts(bats, warned, low=15):
     return now, warned
 
 
+_hosts_cache = {}                                   # pad mac -> (time read, [host macs]); filled only while the pad is on a cable
+_adapter = [None]
+
+
+def adapter_address():
+    if _adapter[0] is None:
+        out = subprocess.run(["bluetoothctl", "list"], capture_output=True, text=True).stdout
+        _adapter[0] = next((ln.split()[1].upper() for ln in out.splitlines() if ln.startswith("Controller")), "")
+    return _adapter[0]
+
+
+def read_hosts(mac, usb):
+    """Host order the pad will try over Bluetooth (most recent first). Read over the cable at most every 20 s; over
+    Bluetooth the last value read is shown. Returns (hosts, read_now) or (None, False) if never read."""
+    now = time.monotonic()
+    t, hosts = _hosts_cache.get(mac, (0.0, None))
+    if usb and now - t > 20:
+        d = DP.usb_pads().get(mac)
+        node = DP.usb_hidraw_of(d) if d else None
+        if node:
+            try:
+                fd = os.open(node, os.O_RDWR)
+                try:
+                    hosts = PAIR.host_table(fd)
+                finally:
+                    os.close(fd)
+                _hosts_cache[mac] = (now, hosts)
+            except OSError:
+                pass
+    return hosts, usb and hosts is not None
+
+
+def describe_hosts(hosts, adapter, names=None):
+    """(text, pc_first): one line for the Status page. `names` maps addresses to names the user chose (config host_names)."""
+    names = {k.upper(): v for k, v in (names or {}).items()}
+
+    def label(m):
+        return "this PC" if m == adapter else names.get(m, m)
+    if not hosts:
+        return "Unknown: plug the pad in with a cable to read it", None
+    text = "  >  ".join(f"{i + 1}. {label(m)}" for i, m in enumerate(hosts))
+    if adapter not in hosts:
+        return text + " (this PC is not paired)", False
+    if hosts[0] == adapter:
+        return text, True
+    return text + f" (a PS button press goes to {label(hosts[0])} first)", False
+
+
 def read_state(mac, pads):
     """Cheap snapshot of the selected pad and the services (runs in a worker thread)."""
     bt, usb = mac in DP.bt_pads(), bool(mac) and mac in DP.usb_pads()
     st = {"connected": bool(pads), "pads": pads, "mac": mac, "bt": bt, "usb": usb, "battery": None, "charging": None,
-          "batteries": {m: read_battery(m) for m in pads}, "power": False, "stream": False, "muted": False}
+          "batteries": {m: read_battery(m) for m in pads}, "power": False, "stream": False, "muted": False,
+          "hosts": None, "adapter": adapter_address()}
+    if mac:
+        st["hosts"], _ = read_hosts(mac, usb)
     if mac:
         st["battery"], st["charging"] = st["batteries"].get(mac, (None, None))
     for key, unit in (("power", "ds-power"), ("stream", "ds-stream")):
         st[key] = subprocess.run(["systemctl", "--user", "is-active", unit + ".service"],
                                  capture_output=True, text=True).stdout.strip() == "active"
     try:
-        st["muted"] = open(os.path.join(RUNTIME, "ds-muted")).read().strip() == "1"
+        with open(DP.mute_state_file(mac)) as f:
+            st["muted"] = f.read().strip() == "1"
     except OSError:
         pass
     return st
@@ -322,7 +375,10 @@ class Window(Adw.ApplicationWindow):
         self.r_batt.add_suffix(self.bar_batt)
         self.r_fw = Adw.ActionRow(title="Firmware", subtitle="–")
         self.r_mute = Adw.ActionRow(title="Mic mute (mute button)", subtitle="–")
-        for r in (self.r_conn, self.r_batt, self.r_fw, self.r_mute):
+        self.r_hosts = Adw.ActionRow(title="Bluetooth host order", subtitle="–",
+                                     tooltip_text="Which device the pad tries first when you press the PS button (most recent first)")
+        self.r_hosts.set_subtitle_lines(0)
+        for r in (self.r_conn, self.r_batt, self.r_fw, self.r_mute, self.r_hosts):
             g.add(r)
         p.add(g)
         g2 = Adw.PreferencesGroup(title="Background services")
@@ -647,6 +703,8 @@ class Window(Adw.ApplicationWindow):
             self.bar_batt.set_value(st["battery"])
         self.r_fw.set_subtitle(fw or "–")
         self.r_mute.set_subtitle("Muted (LED on)" if st["muted"] else "Not muted")
+        text, _ = describe_hosts(st.get("hosts"), st.get("adapter"), self.conf.get("host_names"))
+        self.r_hosts.set_subtitle(text if st["connected"] else "–")
         self.s_power.set_subtitle("Running" if st["power"] else "Stopped")
         self.s_stream.set_subtitle("Running" if st["stream"] else "Stopped")
         self.sw_power.set_active(st["power"])

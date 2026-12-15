@@ -181,6 +181,18 @@ def apply_speaker_volume(mac=None):
         print(f"speaker volume {vol} " + ("sent" if r.returncode == 0 else f"failed (exit {r.returncode})"), flush=True)
 
 
+def reassert_mute_led(mac=None):
+    """Set the pad's mute LED to the state ds_power recorded for it. The pad's own USB/audio set-up right after a cable
+    goes in can clear the LED that ds_power lit a moment earlier."""
+    try:
+        with open(DP.mute_state_file(mac)) as f:
+            muted = f.read().strip() == "1"
+    except OSError:
+        return
+    subprocess.run(["dualsensectl", *(["-d", mac] if mac else []), "microphone-led", "on" if muted else "off"],
+                   capture_output=True, timeout=10, check=False)
+
+
 def usb_pcm_full(card=None):
     """The pad's USB audio class volume defaults to 80% (-20 dB), which makes the speaker very quiet: set it to 100%."""
     try:
@@ -401,6 +413,7 @@ def main():
                 link = "usb" if usb_present(mac) else pad_hidraw()      # pad (re)appeared: it forgets its volume at power-off
                 if link and link != last_link:
                     apply_speaker_volume(mac)
+                    reassert_mute_led(mac)
                 last_link = link
                 if a.exit_when_gone:
                     gone_since = (gone_since or mode_checked) if link is None else None

@@ -77,5 +77,83 @@ class BatteryAlertTest(unittest.TestCase):
         self.assertEqual((now, w), ([], {"b"}))
 
 
+class MuteStateTest(unittest.TestCase):
+    def test_one_file_per_pad(self):
+        a, b = "aa:bb:cc:11:22:33", "aa:bb:cc:44:55:66"
+        self.assertNotEqual(DP.mute_state_file(a), DP.mute_state_file(b))
+        self.assertTrue(DP.mute_state_file(a).endswith("-112233"))
+        self.assertEqual(DP.mute_state_file(None), DP.MUTE_STATE)
+
+    def test_write_and_read_back_per_pad(self):
+        with tempfile.TemporaryDirectory() as d:
+            old, DP.MUTE_STATE = DP.MUTE_STATE, os.path.join(d, "ds-muted")
+            try:
+                DP.write_mute_state("aa:bb:cc:11:22:33", True)
+                DP.write_mute_state("aa:bb:cc:44:55:66", False)
+                with open(DP.mute_state_file("aa:bb:cc:11:22:33")) as f:
+                    self.assertEqual(f.read(), "1")
+                with open(DP.mute_state_file("aa:bb:cc:44:55:66")) as f:
+                    self.assertEqual(f.read(), "0")
+            finally:
+                DP.MUTE_STATE = old
+
+
+class SavedColourTest(unittest.TestCase):
+    def test_per_pad_then_legacy_then_none(self):
+        old = DP.load_config
+        try:
+            DP.load_config = lambda: {"lightbars": {"aa:bb:cc:11:22:33": [26, 95, 180, 255]}, "lightbar": [1, 2, 3, 4]}
+            self.assertEqual(DP.saved_colour("AA:BB:CC:11:22:33"), [26, 95, 180, 255])    # per pad, any letter case
+            self.assertEqual(DP.saved_colour("aa:bb:cc:44:55:66"), [1, 2, 3, 4])           # no own colour: the old single one
+            DP.load_config = lambda: {}
+            self.assertIsNone(DP.saved_colour("aa:bb:cc:44:55:66"))                        # nothing saved: leave the pad alone
+            DP.load_config = lambda: {"lightbar": [1, 2]}
+            self.assertIsNone(DP.saved_colour(None))                                       # malformed value is ignored
+        finally:
+            DP.load_config = old
+
+
+class HostTableTest(unittest.TestCase):
+    @staticmethod
+    def report(*slots):                      # slots: (rank, "AA:BB:...") ; unused slots stay zero
+        b = bytearray(64)
+        b[0] = 0x0B
+        for i, (rank, m) in enumerate(slots):
+            b[10 + i * 7] = rank
+            b[11 + i * 7:17 + i * 7] = bytes(reversed(bytes.fromhex(m.replace(":", ""))))
+        return b
+
+    def test_orders_by_rank_and_drops_empty_and_duplicate_slots(self):
+        from dualsense_linux_tools import pair as P
+        b = self.report((2, "AA:00:00:00:00:02"), (1, "AA:00:00:00:00:01"), (3, "AA:00:00:00:00:02"), (0, "AA:00:00:00:00:03"))
+        self.assertEqual(P.parse_host_table(b), ["AA:00:00:00:00:03", "AA:00:00:00:00:01", "AA:00:00:00:00:02"])
+        self.assertEqual(P.parse_host_table(self.report((0, "AA:00:00:00:00:01"))), ["AA:00:00:00:00:01"])
+        self.assertEqual(P.parse_host_table(self.report()), [])
+
+
+class DescribeHostsTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            from dualsense_linux_tools import ds_gui
+        except (ImportError, ValueError):
+            self.skipTest("GTK 4 / libadwaita not installed")
+        self.d = ds_gui.describe_hosts
+
+    def test_this_pc_first(self):
+        text, first = self.d(["AA:00:00:00:00:01", "AA:00:00:00:00:02"], "AA:00:00:00:00:01")
+        self.assertTrue(first)
+        self.assertTrue(text.startswith("1. this PC"))
+
+    def test_another_host_first_names_it(self):
+        text, first = self.d(["AA:00:00:00:00:03", "AA:00:00:00:00:01"], "AA:00:00:00:00:01",
+                             {"aa:00:00:00:00:03": "PS5"})
+        self.assertFalse(first)
+        self.assertIn("goes to PS5 first", text)
+
+    def test_unpaired_and_unknown(self):
+        self.assertIs(self.d(["AA:00:00:00:00:03"], "AA:00:00:00:00:01")[1], False)
+        self.assertIsNone(self.d(None, "AA:00:00:00:00:01")[1])
+
+
 if __name__ == "__main__":
     unittest.main()
