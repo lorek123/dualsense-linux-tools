@@ -45,6 +45,40 @@ class HelperTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(b"not a DualSense pairing file", r.stderr)
 
+    def test_refuses_a_pad_that_is_not_attached_by_usb(self):
+        pairing = ("[General]\nName=DualSense Wireless Controller\nClass=0x002508\nSupportedTechnologies=BR/EDR;\n"
+                   "Trusted=true\nBlocked=false\nServices=00001124-0000-1000-8000-00805f9b34fb;00001200-0000-1000-8000-00805f9b34fb;\n\n"
+                   "[LinkKey]\nKey=" + "AB" * 16 + "\nType=4\nPINLength=0\n\n[DeviceID]\nSource=2\nVendor=1356\nProduct=3302\nVersion=256\n")
+        r = self.run_helper(["AA:BB:CC:DD:EE:FF", "02:00:00:00:00:01"], pairing.encode())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(b"attached by USB", r.stderr)
+
+    def test_usb_pad_macs_counts_only_usb_dualsense(self):
+        h = self.load_helper()
+        with tempfile.TemporaryDirectory() as d:
+            for name, hid in (("hidraw0", "0003:0000054C:00000CE6"),      # DualSense on a cable
+                              ("hidraw1", "0003:0000054C:00000DF2"),      # Edge on a cable
+                              ("hidraw2", "0005:0000054C:00000CE6"),      # same pad over Bluetooth: not "attached"
+                              ("hidraw3", "0003:0000046D:0000C31C")):     # a keyboard
+                os.makedirs(os.path.join(d, name, "device"))
+                with open(os.path.join(d, name, "device", "uevent"), "w") as f:
+                    f.write(f"DRIVER=hid-generic\nHID_ID={hid}\nHID_NAME=x\n")
+            os.makedirs(os.path.join(d, "hidraw4"))                       # no device/uevent at all
+            macs = {"/dev/hidraw0": "AA:00:00:00:00:01", "/dev/hidraw1": "AA:00:00:00:00:02"}
+            self.assertEqual(h.usb_pad_macs(d, "/dev", macs.__getitem__), set(macs.values()))
+            self.assertEqual(h.usb_pad_macs(os.path.join(d, "missing"), "/dev", macs.__getitem__), set())
+
+    def test_usb_pad_macs_skips_a_node_that_cannot_be_read(self):
+        h = self.load_helper()
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "hidraw0", "device"))
+            with open(os.path.join(d, "hidraw0", "device", "uevent"), "w") as f:
+                f.write("HID_ID=0003:0000054C:00000CE6\n")
+
+            def broken(_):
+                raise OSError(13, "Permission denied")
+            self.assertEqual(h.usb_pad_macs(d, "/dev", broken), set())
+
     @staticmethod
     def load_helper():
         import importlib.machinery

@@ -2,10 +2,12 @@
 """Root helper: install the BlueZ pairing file for a DualSense, then restart bluetoothd.
 
 Run through pkexec (see local.dualsense.pair.policy). Usage: dualsense-pair-helper ADAPTER_MAC PAD_MAC < info
-Deliberately narrow: only writes <adapter>/<pad>/info under /var/lib/bluetooth, and only content that matches
-exactly what pair.py generates for a DualSense (no other sections or keys).
+Deliberately narrow: only writes <adapter>/<pad>/info under /var/lib/bluetooth, only content that matches
+exactly what pair.py generates for a DualSense (no other sections or keys), and only for a pad that is attached by
+USB right now (its own feature report 0x09 must name PAD_MAC), so a polkit rule that approves this helper without a
+password cannot be used to pair anything but a DualSense that is plugged into this computer.
 """
-import os, re, subprocess, sys
+import fcntl, os, re, subprocess, sys
 
 MAC = re.compile(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}")
 BASE = "/var/lib/bluetooth"
@@ -14,6 +16,36 @@ EXPECTED = re.compile(
     r"Trusted=true\nBlocked=false\nServices=00001124-0000-1000-8000-00805f9b34fb;00001200-0000-1000-8000-00805f9b34fb;\n\n"
     r"\[LinkKey\]\nKey=[0-9A-F]{32}\nType=4\nPINLength=0\n\n"
     r"\[DeviceID\]\nSource=2\nVendor=1356\nProduct=3302\nVersion=256\n")
+
+
+def read_pad_mac(node):
+    """Address of the DualSense behind a hidraw node: feature report 0x09, bytes 1-6, little endian."""
+    fd = os.open(node, os.O_RDWR)
+    try:
+        buf = bytearray(20)
+        buf[0] = 0x09
+        fcntl.ioctl(fd, (3 << 30) | (len(buf) << 16) | (ord("H") << 8) | 0x07, buf)      # HIDIOCGFEATURE
+    finally:
+        os.close(fd)
+    return ":".join(f"{b:02X}" for b in reversed(buf[1:7]))
+
+
+def usb_pad_macs(sysfs="/sys/class/hidraw", dev="/dev", read_mac=read_pad_mac):
+    """Addresses of the DualSense / DualSense Edge pads attached by USB (HID bus 0003, Sony 054C, product 0CE6 or 0DF2)."""
+    found = set()
+    try:
+        names = os.listdir(sysfs)
+    except OSError:
+        return found
+    for name in names:
+        try:
+            with open(os.path.join(sysfs, name, "device", "uevent"), encoding="ascii", errors="replace") as f:
+                uevent = f.read()
+            if re.search(r"^HID_ID=0003:0000054C:0000(0CE6|0DF2)$", uevent, re.M):
+                found.add(read_mac(os.path.join(dev, name)))
+        except OSError:
+            continue
+    return found
 
 
 KEY = re.compile(r"^\[LinkKey\]\nKey=([0-9A-F]{32})\nType=(\d+)\n", re.M)
@@ -81,6 +113,8 @@ def main():
     data = sys.stdin.buffer.read(2048).decode("ascii", "strict")
     if not EXPECTED.fullmatch(data):
         sys.exit("refusing: content is not a DualSense pairing file")
+    if pad not in usb_pad_macs():
+        sys.exit("refusing: no DualSense with that address is attached by USB")
     print(install(BASE, adapter, pad, data, lambda: subprocess.run(["/usr/bin/systemctl", "restart", "bluetooth"], check=True)))
 
 
