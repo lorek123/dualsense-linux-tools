@@ -9,7 +9,7 @@ buttons, triggers and sticks moved past the threshold count as activity.
   idle > --off-after     : dualsensectl power-off (press PS to wake)
 Dry-run by default; pass --run to act. --off-after 0 disables power-off.
 """
-import argparse, ctypes, glob, os, select, socket, subprocess, sys, threading, time
+import argparse, ctypes, glob, os, select, signal, socket, subprocess, sys, threading, time
 
 STICK = (2, 3, 4, 5)       # LX LY RX RY in the 0x31 report (byte 1 is a rolling counter)
 BUTTONS = (9, 10, 11)      # dpad/face, shoulders/sticks, PS/touchpad/mute
@@ -385,12 +385,25 @@ def cable_mute_watch(a, mac, usbdir):
         os.close(fd)
 
 
+AUTO_PAIR_TIMEOUT = 90
+
+
 def auto_pair(a, mac, node):
     """Cable attached and the pad is not paired to this PC yet: pair it over USB, like a PS5 does. Once per plug-in."""
     cmd = [sys.executable, "-m", "dualsense_linux_tools.pair", "--device", node]
     print(f"auto-pair: checking which host pad {mac.upper()} is paired to" + ("" if a.run else " (dry run)"), flush=True)
-    r = subprocess.run(cmd + (["--install"] if a.run else []), capture_output=True, text=True, timeout=180,
-                       env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
+    # own process group: on a timeout the whole group (pair.py and the pkexec under it) is killed, not only the child
+    p = subprocess.Popen(cmd + (["--install"] if a.run else []), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         start_new_session=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(q for q in sys.path if q)})
+    try:
+        out, _ = p.communicate(timeout=AUTO_PAIR_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        print(f"auto-pair: no answer after {AUTO_PAIR_TIMEOUT} s (a password prompt nobody can answer?); giving up until the cable is "
+              "replugged. The pad may already hold the new key: check the host order and run pair --install by hand.", flush=True)
+        return
+    r = subprocess.CompletedProcess(cmd, p.returncode, out)
     for line in r.stdout.splitlines():
         if line.split()[:1] and line.split()[0] in ("controller", "current", "this", "Already", "written.", "Installed.", "pkexec", "Dry"):
             print("auto-pair: " + line, flush=True)

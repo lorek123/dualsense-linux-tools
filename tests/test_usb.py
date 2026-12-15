@@ -2,8 +2,10 @@
 import ctypes
 import importlib.util
 import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -195,6 +197,30 @@ class UdevRuleTest(unittest.TestCase):
             with open(os.path.join(d, "60-steam.rules"), "w") as f:
                 f.write('ATTRS{idProduct}=="0ce6", MODE="0666"\n')
             self.assertFalse(setup_cmd.udev_rule_present((d,)))                  # no uaccess tag
+
+
+
+class AutoPairTimeoutTest(unittest.TestCase):
+    def test_a_hanging_pair_is_killed_with_its_children_and_does_not_raise(self):
+        import types
+        real_popen = DP.subprocess.Popen
+        started = []
+
+        def hanging(cmd, **kw):                                      # stands for pair.py waiting on a pkexec nobody can answer
+            p = real_popen(["sh", "-c", "sleep 30 & wait"], **kw)
+            started.append(p)
+            return p
+        old_timeout, DP.subprocess.Popen, DP.AUTO_PAIR_TIMEOUT = DP.AUTO_PAIR_TIMEOUT, hanging, 1
+        try:
+            t0 = time.monotonic()
+            DP.auto_pair(types.SimpleNamespace(run=True), "aa:bb:cc:11:22:33", "/dev/null")
+            self.assertLess(time.monotonic() - t0, 10)
+        finally:
+            DP.subprocess.Popen, DP.AUTO_PAIR_TIMEOUT = real_popen, old_timeout
+        self.assertEqual(len(started), 1)
+        self.assertIsNotNone(started[0].poll())                       # the shell is gone
+        sleepers = subprocess.run(["pgrep", "-g", str(started[0].pid)], capture_output=True, text=True).stdout.split()
+        self.assertEqual(sleepers, [])                                # and so is the sleep it started
 
 
 if __name__ == "__main__":
