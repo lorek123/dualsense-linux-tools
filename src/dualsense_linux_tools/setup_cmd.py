@@ -113,12 +113,25 @@ def check_dependencies():
     return req, opt
 
 
+SYSTEMD_PATH = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
+
+
+def service_path(which=shutil.which):
+    """`Environment=PATH=...` line when dualsensectl lives where a systemd user service does not look (~/.local/bin
+    on Bazzite and other rootless installs); the services run dualsensectl, and without it they fail in a loop."""
+    exe = which("dualsensectl")
+    d = os.path.dirname(exe) if exe else None
+    if d and d not in SYSTEMD_PATH:
+        return f"Environment=PATH={d}:{':'.join(SYSTEMD_PATH)}\n"
+    return ""
+
+
 def unit_text(desc, sub, args):
-    env = ""
+    env = service_path()
     cmd = launcher(sub)
     if cmd.startswith("env "):                       # source checkout: systemd wants Environment=, not env(1)
         parts = cmd.split(" ", 2)
-        env, cmd = f"Environment={parts[1]}\n", parts[2]
+        env, cmd = f"{env}Environment={parts[1]}\n", parts[2]
     return f"[Unit]\nDescription={desc}\n\n[Service]\n{env}ExecStart={cmd} {args}\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
 
 

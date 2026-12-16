@@ -359,5 +359,46 @@ class AutoPairTimeoutTest(unittest.TestCase):
         self.assertEqual(sleepers, [])                                # and so is the sleep it started
 
 
+class MissingDualsensectlTest(unittest.TestCase):
+    """The services run dualsensectl; when it is not in their PATH they must not die, loop or leak."""
+
+    def test_ctl_survives_a_missing_command(self):
+        old = os.environ["PATH"]
+        os.environ["PATH"] = "/nonexistent"
+        try:
+            self.assertEqual(DP.ctl("lightbar", "on", run=True), 127)
+        finally:
+            os.environ["PATH"] = old
+
+    def test_session_closes_its_fd_when_the_watcher_raises(self):
+        before = len(os.listdir("/proc/self/fd"))
+        orig = DP.watch
+        DP.watch = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+        try:
+            for _ in range(20):
+                with self.assertRaises(RuntimeError):
+                    DP.session(None, "/dev/null", "aa:bb:cc:dd:ee:ff")
+        finally:
+            DP.watch = orig
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
+    def test_restart_delay_grows_and_resets(self):
+        from dualsense_linux_tools import ds_stream as DS
+        d = 0
+        seen = []
+        for _ in range(8):
+            d = DS.restart_delay(d, 1.0)
+            seen.append(d)
+        self.assertEqual(seen, [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 60.0])
+        self.assertEqual(DS.restart_delay(60.0, 45.0), DS.RESTART_MIN)
+
+    def test_unit_gets_a_path_when_dualsensectl_is_in_home(self):
+        from dualsense_linux_tools import setup_cmd as S
+        line = S.service_path(which=lambda n: "/home/u/.local/bin/dualsensectl")
+        self.assertTrue(line.startswith("Environment=PATH=/home/u/.local/bin:/usr/local/sbin"), line)
+        self.assertEqual(S.service_path(which=lambda n: "/usr/bin/dualsensectl"), "")
+        self.assertEqual(S.service_path(which=lambda n: None), "")
+
+
 if __name__ == "__main__":
     unittest.main()

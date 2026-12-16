@@ -112,9 +112,19 @@ def pad_label(mac):
     return DP.pad_label(mac)
 
 
+RESTART_MIN, RESTART_MAX, RESTART_STABLE = 2.0, 60.0, 30.0
+
+
+def restart_delay(prev, lived):
+    """Wait before starting a pad's stream child again: a child that ran RESTART_STABLE seconds starts afresh,
+    one that died sooner doubles the wait (a failing child imports numpy and scipy on every start)."""
+    return RESTART_MIN if lived >= RESTART_STABLE else min(max(prev, RESTART_MIN / 2) * 2, RESTART_MAX)
+
+
 def run_all(argv):
     """Service mode: one child process (own outputs, own encoder, own link) per connected pad."""
     children, stop = {}, threading.Event()
+    began, delay, not_before = {}, {}, {}
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     remove_sinks({DP.pad_tag(m) for m in DP.connected_pads()})   # leftovers of pads that are gone
@@ -126,8 +136,15 @@ def run_all(argv):
                 children = {m: p for m, p in children.items() if p.poll() is None or m in pads}
             for mac in sorted(pads):
                 p = children.get(mac)
-                if p is None or p.poll() is not None:
+                if p is not None and p.poll() is not None and mac not in not_before:    # died: schedule the next start
+                    lived = time.monotonic() - began[mac]
+                    delay[mac] = restart_delay(delay.get(mac, 0), lived)
+                    not_before[mac] = time.monotonic() + delay[mac]
+                    print(f"pad {mac}: its stream ended after {lived:.0f}s, next start in {delay[mac]:.0f}s", flush=True)
+                if (p is None or p.poll() is not None) and time.monotonic() >= not_before.get(mac, 0):
+                    not_before.pop(mac, None)
                     print(f"pad {mac}: starting its stream", flush=True)
+                    began[mac] = time.monotonic()
                     pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
                     env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in (pkg_parent, os.environ.get("PYTHONPATH")) if p)}
                     children[mac] = subprocess.Popen([sys.executable, "-m", "dualsense_linux_tools", "stream",
@@ -176,8 +193,12 @@ def apply_speaker_volume(mac=None):
     """Send the speaker volume saved in the config (0-255) to the pad; the pad forgets it when it powers off."""
     vol = load_config().get("speaker_volume")
     if isinstance(vol, int) and 0 <= vol <= 255:
-        r = subprocess.run(["dualsensectl", *(["-d", mac] if mac else []), "volume", str(vol)],
-                           capture_output=True, timeout=10, check=False)
+        try:
+            r = subprocess.run(["dualsensectl", *(["-d", mac] if mac else []), "volume", str(vol)],
+                               capture_output=True, timeout=10, check=False)
+        except (OSError, subprocess.TimeoutExpired) as e:        # dualsensectl missing from the service's PATH, or stuck
+            print(f"speaker volume {vol} failed: {e}", flush=True)
+            return
         print(f"speaker volume {vol} " + ("sent" if r.returncode == 0 else f"failed (exit {r.returncode})"), flush=True)
 
 
@@ -189,8 +210,11 @@ def reassert_mute_led(mac=None):
             muted = f.read().strip() == "1"
     except OSError:
         return
-    subprocess.run(["dualsensectl", *(["-d", mac] if mac else []), "microphone-led", "on" if muted else "off"],
-                   capture_output=True, timeout=10, check=False)
+    try:
+        subprocess.run(["dualsensectl", *(["-d", mac] if mac else []), "microphone-led", "on" if muted else "off"],
+                       capture_output=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def usb_pcm_full(card=None):

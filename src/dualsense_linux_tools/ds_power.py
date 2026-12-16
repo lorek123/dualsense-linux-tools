@@ -423,7 +423,11 @@ def ctl(*args, run=True, mac=None):
     dev = ["-d", mac] if mac else []                 # with several pads dualsensectl would otherwise pick the first
     print("  $ dualsensectl", *dev, *args, flush=True)
     if run:
-        return subprocess.run(["dualsensectl", *dev, *args], check=False).returncode
+        try:
+            return subprocess.run(["dualsensectl", *dev, *args], check=False).returncode
+        except OSError as e:                         # not installed / not in this service's PATH: never kill the watcher
+            print(f"  dualsensectl failed: {e}", flush=True)
+            return 127
     return 0
 
 
@@ -560,6 +564,13 @@ def restore(a, mac=None):
 
 def session(a, dev, mac=None):
     fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        watch(a, dev, fd, mac)
+    finally:
+        os.close(fd)                                         # also when watch() raises: a leak here ends in EMFILE
+
+
+def watch(a, dev, fd, mac=None):
     prev, last, dimmed, muted = None, time.monotonic(), False, False
     apply_saved_colour(a, mac)                           # first: it is the part you see
     if a.mic_muted:
@@ -611,7 +622,6 @@ def session(a, dev, mac=None):
             print(f"idle {idle:.0f}s: power off", flush=True)
             ctl("power-off", run=a.run, mac=mac)
             break
-    os.close(fd)
     if mac not in cable_pads()[0]:                           # on a cable the USB path owns the state
         try:
             os.remove(mute_state_file(mac))                  # the pad is gone: its mute state is no longer known
