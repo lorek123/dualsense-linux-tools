@@ -254,7 +254,7 @@ def uninstall_system(r):
     except OSError:
         pass
     cmds += [["rm", "-f", f] for f in (HELPER, LEGACY_ACTION if legacy_action_open() else None) if f and os.path.exists(f)]
-    if cmds and not priv:
+    if cmds and not priv and r.apply:
         sys.exit("--uninstall --system needs pkexec or sudo")
     run_root(r, priv, cmds)
     if os.path.exists(PACKAGED_HELPER):

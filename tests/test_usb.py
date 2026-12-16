@@ -302,6 +302,23 @@ class LegacyAndUninstallTest(unittest.TestCase):
         self.assertFalse(self.S.legacy_action_open(strict))                 # the old .deb's file is left to dpkg
         self.assertFalse(self.S.legacy_action_open(os.path.join(self.tmp.name, "missing")))
 
+    def test_uninstall_system_dry_run_needs_no_root_tool(self):
+        import contextlib
+        import io
+        ours = self.put("ours.rules", self.S.polkit_rule("lorek", "/usr/local/libexec/dualsense-pair-helper"))
+        old = self.S.RULE_FILE, self.S.HELPER, self.S.LEGACY_ACTION, self.S.shutil.which
+        self.S.RULE_FILE, self.S.HELPER, self.S.LEGACY_ACTION = ours, os.path.join(self.tmp.name, "no-helper"), os.path.join(self.tmp.name, "no-action")
+        self.S.shutil.which = lambda name: None                                      # neither pkexec nor sudo
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                self.S.uninstall_system(self.S.Runner(False))                          # a dry run still shows what it would remove
+            self.assertIn(f"rm -f {ours}", out.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                self.S.uninstall_system(self.S.Runner(True))                           # but really removing needs one of them
+        finally:
+            self.S.RULE_FILE, self.S.HELPER, self.S.LEGACY_ACTION, self.S.shutil.which = old
+
     def test_uninstall_system_removes_only_our_rule(self):
         import contextlib
         import io
