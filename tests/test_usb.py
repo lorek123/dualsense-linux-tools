@@ -494,6 +494,30 @@ class MissingDualsensectlTest(unittest.TestCase):
         self.assertEqual(S.service_path(which=lambda n: None), "")
 
 
+class KillGroupTest(unittest.TestCase):
+    def test_a_survivor_that_keeps_the_pipe_open_does_not_block_us(self):
+        # like the root helper under pkexec: another session, so the group kill cannot reach it, and it holds our pipe
+        p = subprocess.Popen(["sh", "-c", "setsid sh -c 'echo $$; exec sleep 30' & wait"], stdout=subprocess.PIPE, text=True,
+                             start_new_session=True)
+        survivor = int(p.stdout.readline())
+        try:
+            t = time.time()
+            DP.kill_group(p, grace=0.5)
+            self.assertLess(time.time() - t, 5)
+            self.assertIsNotNone(p.poll())
+            os.kill(survivor, 0)                                         # still alive: we did not wait for it
+        finally:
+            try:
+                os.kill(survivor, 9)
+            except OSError:
+                pass
+
+    def test_a_plain_child_is_killed_and_reaped(self):
+        p = subprocess.Popen(["sleep", "30"], stdout=subprocess.PIPE, start_new_session=True)
+        DP.kill_group(p)
+        self.assertIsNotNone(p.poll())
+
+
 class RuntimeDirTest(unittest.TestCase):
     def test_without_a_runtime_dir_state_goes_to_a_private_directory(self):
         from dualsense_linux_tools import paths

@@ -407,6 +407,24 @@ def cable_mute_watch(a, mac, usbdir):
 
 
 AUTO_PAIR_TIMEOUT = 90
+
+
+def kill_group(p, grace=10.0):
+    """Kill a child's whole process group and reap it without waiting for output that may never end: pkexec dies, but the
+    root helper it started ignores a user's signal and keeps the pipe open until it finishes on its own (up to ~60 s)."""
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        p.communicate(timeout=grace)
+    except subprocess.TimeoutExpired:
+        if p.stdout:
+            p.stdout.close()                                  # let go of the pipe; the helper ends by itself
+        try:
+            p.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
 CTL_TIMEOUT = 30.0                                          # seconds one dualsensectl call may take
 
 
@@ -420,8 +438,7 @@ def auto_pair(a, mac, node):
     try:
         out, _ = p.communicate(timeout=AUTO_PAIR_TIMEOUT)
     except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL)
-        p.communicate()
+        kill_group(p)
         print(f"auto-pair: no answer after {AUTO_PAIR_TIMEOUT} s (a password prompt nobody can answer?); giving up until the cable is "
               "replugged. The pad may already hold the new key: check the host order and run pair --install by hand.", flush=True)
         return
