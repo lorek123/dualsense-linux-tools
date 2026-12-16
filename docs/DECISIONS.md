@@ -11,7 +11,7 @@ so nobody mistakes a gap for a finding.
 * **Prior art exists and covers a lot.** ds5bridge, vds-mango/vds, mdrv-ds, LinuxAudio4Dualsense5, SAxense and
   sendement/dualsense-haptics already do Bluetooth audio, haptics and virtual-USB bridging. We did not invent that;
   we reimplemented and verified the protocol ourselves and added: PS5-style USB pairing, a no-root approach, idle power
-  saving, cable preference, a closed-loop speech test, and a GUI. (Our first summary overstated what was unique.)
+  saving, cable preference, and a GUI. (Our first summary overstated what was unique.)
 
 ### Architecture
 | Decision | Why | Trade-off |
@@ -30,7 +30,7 @@ so nobody mistakes a gap for a finding.
 | **Microphone off by default** (`mic_muted_default`, GUI Power page): when a pad connects, `ds_power` sends `microphone off`, lights the mute LED and, over USB, mutes the PipeWire source | Nothing should listen unless the user or an app asks | The mute button still only changes the LED; apps can unmute the USB source or enable the Bluetooth mic themselves; verified for USB (source muted) and Bluetooth (log shows `microphone off` + LED command at connect; the lit LED itself was **not checked by eye**). On a fresh USB attach the LED command once failed (`Failed to open device`) because the HID interface was still re-probing; the mute state file was still written |
 | **Do not use `led-brightness`** | Verified by eye: no effect | Control removed from the GUI |
 | Everything that changes the device is **dry-run by default** (`--send`, `--apply`, `--run`) | The user asked to be asked before sound, vibration, recording and system changes | One more flag to type |
-| Packaged as a **Python package** (`pipx`/`uv tool`, `dualsense-linux-tools setup`) with the old scripts kept as wrappers and `install.sh` for checkouts | Bazzite showed the in-place installer does not travel: system numpy/scipy, `python -I` ignoring user packages, Debian-only package names | `libopus`, `dualsensectl`, PipeWire and BlueZ still come from the distribution; two installers to maintain; the package copies the code, so a `pipx install --force` is needed after editing |
+| Packaged as a **Python package** (`pipx`/`uv tool`, `dualsense-linux-tools setup`) and `install.sh` for checkouts (it hands the files and services to `setup`; the old root wrapper scripts are gone) | Bazzite showed the in-place installer does not travel: system numpy/scipy, `python -I` ignoring user packages, Debian-only package names | `libopus`, `dualsensectl`, PipeWire and BlueZ still come from the distribution; two installers to maintain; the package copies the code, so a `pipx install --force` is needed after editing |
 | GUI in **GTK4/libadwaita + a hand-written StatusNotifierItem tray** | Native on GNOME 50; KDE shows the tray natively | Tray menu is a minimal dbusmenu; KDE untested |
 
 ### Verified by the user (by feel/ear/eye)
@@ -52,15 +52,15 @@ cable-prefer switch and the unplug/PS reconnect round trip; the GUI test tone; t
 ## Part 2: Not fully investigated
 
 **Auto-pair over USB (tested on a second machine, Bazzite, 2026-12-11)**
-* Verified: USB pairing of two pads to a different PC, installed through the root helper with `sudo ... pair.py --install`, both then connected over Bluetooth after unplugging and pressing PS.
+* Verified: USB pairing of two pads to a different PC, installed through the root helper with `sudo ... pair --install`, both then connected over Bluetooth after unplugging and pressing PS.
 * **Gap:** a pad that already reports this adapter as its host is skipped ("already paired"), but the pad never reveals its key, so a stale key or stale BlueZ bond is not detected. One pad failed to connect for this reason and worked after `pair.py --install --force`. **Fixed afterwards:** `pair.py` (and so auto-pair) now treats a pad as already paired only if its host matches, BlueZ still has the bond, and a marker in `~/.local/state/dualsense-linux-tools/paired.json` shows this tool made the pairing; otherwise it re-keys. Cost: a pad paired by other means is re-keyed once. The marker logic was unit-checked, but the full flow was not re-run on a pad (none was on USB).
 * The passwordless polkit path is opt-in and was verified on two machines (see the auto-pair entry below). Its rule is limited to one user and the helper's path; it no longer needs or uses a session.
 * The `ds_power` service was not installed on that machine, so the automatic trigger itself was not exercised, only `pair.py` and the helper.
 
 **Hardware and platform coverage**
-* One controller, one firmware (`0x110002a`), one Bluetooth adapter, Ubuntu 26.04 / kernel 7.0.0-44 / GNOME 50.
+* At the time of this entry: one controller, one firmware (`0x110002a`), one Bluetooth adapter, Ubuntu 26.04 / kernel 7.0.0-44 / GNOME 50. Later: a second pad and a second PC (Bazzite); see the README's known limits.
   Layout bytes may differ on other firmware or on the DualSense Edge.
-* KDE, other distributions, other Bluetooth adapters, and more than one controller at once: untested.
+* KDE, other distributions and other Bluetooth adapters: untested. (Two pads on cables at once was verified later, 2026-12-13.)
 * The report-type nibble used for the kernel patch (1 = state, 2 = mic) comes from one pad; other firmware is unchecked.
 
 **Protocol**
@@ -104,4 +104,4 @@ cable-prefer switch and the unplug/PS reconnect round trip; the GUI test tone; t
 * The tray has no real context actions beyond Open/Quit; left-click behaviour differs between shells.
 
 **Privacy and cleanup**
-* Voice/room recordings made for the speech tests were deleted at wrap-up; the Piper/Whisper models and venv remain.
+* Voice/room recordings made for the speech tests were deleted at wrap-up; the speech-test tooling is not part of this repository.

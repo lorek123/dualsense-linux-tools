@@ -421,8 +421,8 @@ class Window(Adw.ApplicationWindow):
         p.add(g)
 
         g2 = Adw.PreferencesGroup(title="Use it from apps",
-                                  description="Pick “DualSense (Bluetooth)” (speaker + derived haptics) or "
-                                              "“DualSense (Bluetooth) haptics 4ch” (channels 3/4 drive the "
+                                  description="Pick “DualSense <address>” (speaker + derived haptics) or "
+                                              "“DualSense <address> haptics 4ch” (channels 3/4 drive the "
                                               "haptic motors directly) as the output device.")
         sound = Gtk.Button(label="Open sound settings", valign=Gtk.Align.CENTER)
         sound.connect("clicked", self.open_sound_settings)

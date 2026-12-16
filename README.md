@@ -2,7 +2,7 @@
 
 Plug a DualSense into a Linux PC, run one command, unplug it and press PS: it connects over Bluetooth with no pairing dialog. Around that, a set of tools for the rest of the pad on Linux: audio and haptics over Bluetooth, idle power saving, and a settings app.
 
-> **Status: experimental.** Everything was verified on **one standard DualSense** (firmware `110002a`) on Ubuntu 26.04 / GNOME / PipeWire, plus a short pairing test on Fedora-based Bazzite. Report layouts come from community projects and may change with other firmware. DualSense Edge, KDE and most distributions are untested; [`docs/DECISIONS.md`](docs/DECISIONS.md) lists what was *not* investigated.
+> **Status: experimental.** Tested on **two standard DualSense pads** (firmware details were read from one, `110002a`) and **two PCs**: Ubuntu 26.04 / GNOME / PipeWire, and Fedora-based Bazzite (pairing, auto-pair and the rootless installer). Report layouts come from community projects and may change with other firmware. DualSense Edge, KDE and most distributions are untested; [`docs/DECISIONS.md`](docs/DECISIONS.md) lists what was *not* investigated.
 
 *Not affiliated with or endorsed by Sony. "DualSense" and "PlayStation" are trademarks of Sony Interactive Entertainment. The command is `dualsense-linux-tools`, with the short alias `ds-tools`.*
 
@@ -40,7 +40,7 @@ dualsense-linux-tools setup --apply --system      # --system installs the udev r
 
 **Immutable distributions without `pipx` or `dualsensectl` (Bazzite, Silverblue):** `./install-user.sh` (dry run by default, then `--apply`) needs no root. It creates a venv with numpy and scipy (the OS provides GTK and `gi`), builds `dualsensectl` at a pinned upstream commit inside a `distrobox` container and copies the binary to `~/.local/bin` (it runs on the host; a container wrapper is only the fallback, because a service that calls through the container can hang when the container has to start), then runs `setup --apply`. Only USB pairing needs root, once: `dualsense-linux-tools setup --system --apply` (on Bazzite Steam's udev rules already give your user access to the pad). `--uninstall --apply` removes the venv and the services. Tested on a Bazzite machine with a pad on a cable: install, both services, the per-pad outputs and `dualsensectl` calls (the host-binary install step itself was done by hand there, not by the script); pairing, the settings app and Bluetooth there were not tested.
 
-**From a checkout without installing the package:** `./install.sh` (dry run by default; `--apply`, `--autostart`, `--system`, `--install-deps` for apt, `--uninstall --apply [--purge]`). It uses system Python with numpy/scipy and the wrappers in this folder (`python3 ds_power.py`, `python3 pair.py`, ...).
+**From a checkout without installing the package:** `./install.sh` (dry run by default; `--apply`, `--autostart`, `--system`, `--install-deps` for apt, `--uninstall --apply [--purge]`). It uses system Python with numpy/scipy and runs the code from this folder's `src/` (the services get `PYTHONPATH`; it hands the files and services to `dualsense-linux-tools setup`).
 
 > **Security note.** `--system` installs a small root helper (`/usr/local/libexec/dualsense-pair-helper`) and a polkit rule that approves the helper for your user without a password, also for the `ds-power` service (it has no login session, so a prompt could never be answered). Any program running as your user can therefore call the helper, but the helper only installs a DualSense pairing file, only for a pad that is attached by USB at that moment and shows the DualSense's USB identity (it reads the pad's own address over the cable), and never over a pairing that is something other than a DualSense. Skip `--system` if that is not acceptable (the udev rule is then missing too, so install `70-dualsense.rules` yourself and pair with the password prompt). See [`SECURITY.md`](SECURITY.md).
 
@@ -49,14 +49,14 @@ dualsense-linux-tools setup --apply --system      # --system installs the udev r
 dualsense-linux-tools pair                        # pad on USB: dry run, shows controller, current host, this adapter
 dualsense-linux-tools pair --install              # write the pairing to the pad and to BlueZ (add --force to re-key)
 ```
-Before it writes anything, `pair` saves the pad's host table (report 0x0B) to `~/.local/state/dualsense-linux-tools/`. Then unplug the cable and press the PS button. If a pad is connected to another computer over Bluetooth, disconnect or remove it there first, or the pairing can end up half-written (see `docs/PROTOCOL.md`). Open "DualSense Control" from the app grid (or `dualsense-linux-tools gui`), and pick "DualSense (Bluetooth)" as an audio output. The built-in speaker is quiet: the app's volume slider (default 255) is saved and re-sent at every connect; over USB the streamer also raises the pad's USB hardware volume to 100%. A plugged headset mutes the speaker.
+Before it writes anything, `pair` saves the pad's host table (report 0x0B) to `~/.local/state/dualsense-linux-tools/`. Then unplug the cable and press the PS button. If a pad is connected to another computer over Bluetooth, disconnect or remove it there first, or the pairing can end up half-written (see `docs/PROTOCOL.md`). Open "DualSense Control" from the app grid (or `dualsense-linux-tools gui`), and pick "DualSense <address>" (the last three bytes of the pad's address) as an audio output. The built-in speaker is quiet: the app's volume slider (default 255) is saved and re-sent at every connect; over USB the streamer also raises the pad's USB hardware volume to 100%. A plugged headset mutes the speaker.
 
 ## Commands
 `dualsense-linux-tools --help` lists them; each has `-h`. Anything that sends to the pad is a dry run until you pass `--send` / `--run` / `--apply` / `--install`.
 
 | Command | What it does |
 |---|---|
-| `setup` | install/uninstall the user services, PipeWire outputs, launcher and default config |
+| `setup` | install/uninstall the user services, launcher and default config (the PipeWire outputs are created at runtime, one pair per pad) |
 | `pair` | PS5-style USB pairing (feature reports 0x09/0x0A) and BlueZ pairing file |
 | `gui` | settings app; `--hidden` starts in the tray |
 | `power` | service: idle dim/power-off, USB preference, mute LED, mic off at connect, optional auto-pair |
@@ -98,10 +98,13 @@ More in [`docs/PROTOCOL.md`](docs/PROTOCOL.md) (report layouts and findings, wri
 ## Development
 ```
 python3 -m unittest discover -s tests      # hardware-free tests
-uvx ruff check . ; uvx --from shellcheck-py shellcheck -x install.sh
+uvx ruff check . ; uvx --from shellcheck-py shellcheck -x install.sh install-user.sh
 pre-commit install                          # ruff, shellcheck, codespell, gitleaks on every commit
 ```
 CI (GitHub Actions) runs ruff, shellcheck, actionlint, `udevadm verify`, codespell, gitleaks, the tests and a wheel build.
+
+## How this was made
+Built with Claude (Anthropic's AI assistant) in Claude Code, and checked by independent read-only AI review passes. The commit trailers say so. The protocol findings and the pairing were checked by the maintainer on real pads; the settings app and the audio path were verified by hand, not by automated tests (the unit tests cover pairing, the root helper, the installers and the services' failure handling).
 
 ## License
 MIT (see `LICENSE`). The kernel patch in `kernel/` is GPL-2.0-only (see `kernel/LICENSE`).

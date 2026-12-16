@@ -13,4 +13,4 @@ What the helper accepts, because a rule may approve it without a password: only 
 
 The Bluetooth link key is a secret. The tools never print it, pass it to the helper on stdin (never on a command line), and write it only to files that only you can read (mode 0600, symlinks are refused). The staged copy is deleted after a successful install; after a failed one it stays so that the install can be retried, and you should delete `~/.local/state/dualsense-linux-tools/staged/` yourself if you give up.
 
-To report a vulnerability, please open a private security advisory on the GitHub repository (Security tab) rather than a public issue.
+To report a vulnerability, please use "Report a vulnerability" on the repository's Security tab (a private advisory) rather than a public issue. If that button is not there, open an issue that says only that you have a security report, without details, and a maintainer will arrange a private channel.
