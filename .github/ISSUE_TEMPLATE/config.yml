@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem (private)
+    url: https://github.com/lorek123/dualsense-linux-tools/security/advisories/new
+    about: Use this for anything that could let someone pair, impersonate or run code. Do not open a public issue.

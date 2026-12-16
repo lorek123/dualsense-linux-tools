@@ -1,30 +1,57 @@
 name: Bug report
-description: Something does not work with your controller
+description: Something does not work, or works differently from the README
+labels: ["bug"]
 body:
-  - type: textarea
-    id: what
+  - type: markdown
     attributes:
-      label: What happened, and what did you expect?
+      value: |
+        **Do not paste link keys or real Bluetooth addresses.** Replace each with a made-up one such as `aa:bb:cc:11:22:33`.
+        Security problems go to the private "Report a vulnerability" form, not here.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`dualsense-linux-tools --version`, and how you installed it (.deb, pipx, install.sh, install-user.sh)"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, kernel, desktop, PipeWire and BlueZ versions
+      placeholder: "Ubuntu 26.04, 7.0.0, GNOME 50 Wayland, PipeWire 1.x, BlueZ 5.x"
     validations:
       required: true
   - type: input
     id: pad
     attributes:
-      label: Controller model and firmware
-      description: "`dualsensectl info` shows the firmware. Standard DualSense (054c:0ce6) is the only model tested."
-  - type: input
-    id: system
-    attributes:
-      label: Distribution, kernel, desktop
-      description: "e.g. Ubuntu 26.04, 7.0.0, GNOME on Wayland"
+      label: Controller
+      description: Standard DualSense or something else (the Edge is not supported yet), firmware if you know it
+    validations:
+      required: true
   - type: dropdown
     id: transport
     attributes:
       label: Connection
       options: [USB cable, Bluetooth, Both]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the exact steps (cable or Bluetooth, which command or button).
+    validations:
+      required: true
   - type: textarea
     id: logs
     attributes:
       label: Logs
-      description: "`journalctl --user -u ds-power -u ds-stream --since -10min`. Remove Bluetooth addresses you do not want to share. Never paste link keys."
+      description: "`journalctl --user -u ds-power -u ds-stream --since -10min`, and the output of `dualsense-linux-tools pair` (a dry run) if it is about pairing"
       render: text
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Before sending
+      options:
+        - label: I removed link keys and replaced real Bluetooth addresses and personal names in everything above.
+          required: true
