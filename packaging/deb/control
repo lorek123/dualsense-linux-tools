@@ -14,5 +14,5 @@ Description: DualSense on Linux: USB pairing, Bluetooth audio and haptics, setti
  GTK 4 settings app with a tray icon.
  .
  Installs a udev rule (hidraw access for the logged-in user), a small root
- helper for the Bluetooth pairing behind a polkit action that asks for a
+ helper for the Bluetooth pairing that asks for the administrator's
  password, and two systemd user services that are enabled for all users.

@@ -8,7 +8,8 @@
 #
 # Options: --no-services  write files but do not enable/start the services
 #          --autostart    start the GUI in the tray at login
-#          --system       install the udev rule (hidraw access without root) with pkexec/sudo
+#          --system       install the udev rule (hidraw access without root), the pairing helper and a polkit rule that approves
+#                         the helper for you without a password (pkexec/sudo); with --uninstall: remove the helper and the rule
 #          --install-deps install missing packages with apt (Debian/Ubuntu only; pkexec/sudo)
 #          --purge        with --uninstall: also delete ~/.config/dualsense-linux-tools
 # The tools run from this folder, so keep it where it is (or re-run the installer after moving it).
@@ -57,6 +58,11 @@ if [ $UNINSTALL = 1 ]; then
   done
   have_session && run systemctl --user daemon-reload
   [ $PURGE = 1 ] && [ -d "$APPCONF" ] && run rm -r "$APPCONF"
+  if [ $SYSTEM = 1 ]; then
+    python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from dualsense_linux_tools import setup_cmd as s; s.uninstall_system(s.Runner(sys.argv[2] == "1"))' "$DIR/src" "$APPLY"
+  else
+    echo "The root helper and your polkit rule stay (add --system to remove them)."
+  fi
   echo "Left in place: /etc/udev/rules.d/70-dualsense.rules (remove it yourself if wanted), this folder, BlueZ pairing."
   echo "The virtual outputs disappear at the next PipeWire restart or login."
   exit 0
@@ -103,19 +109,17 @@ if [ $SYSTEM = 1 ]; then
   run $SUDO udevadm trigger --subsystem-match=hidraw
   echo "-- pairing helper (lets pair.py --install / auto-pair install the BlueZ pairing without a password prompt)"
   run $SUDO install -D -m 0755 -o root -g root "$DIR/src/dualsense_linux_tools/data/dualsense-pair-helper" /usr/local/libexec/dualsense-pair-helper
-  if [ -z "$(findmnt -no OPTIONS -T /usr/share/polkit-1/actions 2>/dev/null | tr , '\n' | grep -x ro || true)" ]; then
-    run $SUDO install -m 0644 -o root -g root "$DIR/src/dualsense_linux_tools/data/local.dualsense.pair.policy" /usr/share/polkit-1/actions/local.dualsense.pair.policy
-  fi
   if [ -d /etc/polkit-1/rules.d ]; then   # approve the helper for this user, also for the ds-power service (it has no login session)
     echo "   polkit rule: the helper runs for $(id -un) without a password (it only accepts a DualSense attached by USB)"
     RULE=$(mktemp)
-    printf '%s\n' 'polkit.addRule(function(action, subject) {' \
-      "  if (subject.user != \"$(id -un)\") return;" \
-      '  if (action.id == "local.dualsense.pair" ||' \
-      '      (action.id == "org.freedesktop.policykit.exec" && action.lookup("program") == "/usr/local/libexec/dualsense-pair-helper"))' \
-      '    return polkit.Result.YES;' '});' > "$RULE"
+    python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from dualsense_linux_tools import setup_cmd as s; sys.stdout.write(s.polkit_rule(sys.argv[2], sys.argv[3]))' \
+      "$DIR/src" "$(id -un)" /usr/local/libexec/dualsense-pair-helper > "$RULE"
     run $SUDO install -m 0644 -o root -g root "$RULE" /etc/polkit-1/rules.d/49-dualsense-pair.rules
     rm -f "$RULE"
+  fi
+  if grep -qs '<allow_active>yes<' /usr/share/polkit-1/actions/local.dualsense.pair.policy; then   # older versions: any local user could run the helper
+    echo "   removing the polkit action file an older version installed (it let any local user at the console run the helper)"
+    run $SUDO rm -f /usr/share/polkit-1/actions/local.dualsense.pair.policy
   fi
 elif [ ! -e /etc/udev/rules.d/70-dualsense.rules ]; then
   echo "-- note: no udev rule installed; hidraw needs root without it. Re-run with --system."

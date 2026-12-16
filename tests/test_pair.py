@@ -31,6 +31,72 @@ class MarkerTest(unittest.TestCase):
             self.assertFalse(pair.marker_get("CC:CC:CC:CC:CC:CC", "BB:BB:BB:BB:BB:BB"))
 
 
+class PairFilesTest(unittest.TestCase):
+    def setUp(self):
+        self.pair = load("pair_mod", "pair.py")
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_write_private_sets_the_mode_even_for_an_existing_file(self):
+        path = os.path.join(self.tmp.name, "info")
+        with open(path, "w") as f:
+            f.write("old")
+        os.chmod(path, 0o644)
+        self.pair.write_private(path, "secret")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        with open(path) as f:
+            self.assertEqual(f.read(), "secret")
+
+    def test_write_private_does_not_follow_a_symlink(self):
+        target = os.path.join(self.tmp.name, "victim")
+        with open(target, "w") as f:
+            f.write("keep me")
+        link = os.path.join(self.tmp.name, "paired.json")
+        os.symlink(target, link)
+        with self.assertRaises(OSError):
+            self.pair.write_private(link, "overwritten")
+        with open(target) as f:
+            self.assertEqual(f.read(), "keep me")
+
+    def test_adapter_address_must_look_like_an_address(self):
+        real = self.pair.subprocess.run
+        for line, ok in (("Controller AA:BB:CC:DD:EE:FF host [default]", True), ("Controller x; evil host", False)):
+            self.pair.subprocess.run = lambda *a, _l=line, **k: type("R", (), {"stdout": _l})()
+            try:
+                if ok:
+                    self.assertEqual(self.pair.adapter_addr(), "AA:BB:CC:DD:EE:FF")
+                else:
+                    with self.assertRaises(SystemExit):
+                        self.pair.adapter_addr()
+            finally:
+                self.pair.subprocess.run = real
+
+    def test_root_step_approval_check(self):
+        real = self.pair.subprocess.run
+        calls = []
+
+        def fake(out):
+            def run(cmd, **kw):
+                calls.append(cmd)
+                return type("R", (), {"stdout": "", "stderr": out})()
+            return run
+        try:
+            self.pair.subprocess.run = fake("usage: dualsense-pair-helper ADAPTER_MAC PAD_MAC < info (MACs upper case)\n")
+            self.assertTrue(self.pair.root_step_approved("/usr/libexec/dualsense-pair-helper"))      # reached the helper: approved
+            self.pair.subprocess.run = fake("Error executing command as another user: No authentication agent found.\n")
+            self.assertFalse(self.pair.root_step_approved("/usr/libexec/dualsense-pair-helper"))
+            self.assertIn("--disable-internal-agent", calls[0])                                      # never waits for a prompt
+
+            def hang(cmd, **kw):
+                raise self.pair.subprocess.TimeoutExpired(cmd, 15)
+            self.pair.subprocess.run = hang
+            self.assertFalse(self.pair.root_step_approved("/h"))
+        finally:
+            self.pair.subprocess.run = real
+
+
 class HelperTest(unittest.TestCase):
     def run_helper(self, args, stdin=b""):
         return subprocess.run([sys.executable, "-I", os.path.join(SRC, "data", "dualsense-pair-helper"), *args],
@@ -53,31 +119,69 @@ class HelperTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(b"attached by USB", r.stderr)
 
-    def test_usb_pad_macs_counts_only_usb_dualsense(self):
+    GOOD_USB = {"idVendor": "054c", "idProduct": "0ce6", "manufacturer": "Sony Interactive Entertainment",
+                "product": "DualSense Wireless Controller"}
+
+    @classmethod
+    def fake_pad(cls, root, n, hid_id="0003:0000054C:00000CE6", hid_name="Sony Interactive Entertainment DualSense Wireless Controller", usb=GOOD_USB):
+        """hidrawN -> HID device -> USB interface -> USB device, as sysfs lays them out (usb=None: no USB parent, like uhid)."""
+        top = os.path.join(root, "devices", "usb1" if usb else "virtual")
+        dev = os.path.join(top, f"1-{n}") if usb else top
+        hid = os.path.join(dev, f"1-{n}:1.3" if usb else "uhid", f"0003:054C:0CE6.000{n}")
+        os.makedirs(hid)
+        for k, v in (usb or {}).items():
+            with open(os.path.join(dev, k), "w") as f:
+                f.write(v + "\n")
+        with open(os.path.join(hid, "uevent"), "w") as f:
+            f.write(f"DRIVER=playstation\nHID_ID={hid_id}\nHID_NAME={hid_name}\n")
+        os.makedirs(os.path.join(root, "class", "hidraw", f"hidraw{n}"))
+        os.symlink(hid, os.path.join(root, "class", "hidraw", f"hidraw{n}", "device"))
+
+    def test_usb_pad_macs_counts_only_a_dualsense_on_a_cable(self):
         h = self.load_helper()
         with tempfile.TemporaryDirectory() as d:
-            for name, hid in (("hidraw0", "0003:0000054C:00000CE6"),      # DualSense on a cable
-                              ("hidraw1", "0003:0000054C:00000DF2"),      # Edge on a cable
-                              ("hidraw2", "0005:0000054C:00000CE6"),      # same pad over Bluetooth: not "attached"
-                              ("hidraw3", "0003:0000046D:0000C31C")):     # a keyboard
-                os.makedirs(os.path.join(d, name, "device"))
-                with open(os.path.join(d, name, "device", "uevent"), "w") as f:
-                    f.write(f"DRIVER=hid-generic\nHID_ID={hid}\nHID_NAME=x\n")
-            os.makedirs(os.path.join(d, "hidraw4"))                       # no device/uevent at all
-            macs = {"/dev/hidraw0": "AA:00:00:00:00:01", "/dev/hidraw1": "AA:00:00:00:00:02"}
-            self.assertEqual(h.usb_pad_macs(d, "/dev", macs.__getitem__), set(macs.values()))
+            self.fake_pad(d, 0)                                                                         # the real thing
+            self.fake_pad(d, 1, hid_id="0003:0000054C:00000DF2")                                        # Edge: not accepted yet
+            self.fake_pad(d, 2, hid_id="0005:0000054C:00000CE6")                                        # same pad over Bluetooth
+            self.fake_pad(d, 3, hid_id="0003:0000046D:0000C31C", hid_name="Keyboard")                   # other vendor
+            self.fake_pad(d, 4, usb=None)                                                               # made through uhid: no USB device
+            self.fake_pad(d, 5, hid_name="Gamepad")                                                     # wrong HID name
+            self.fake_pad(d, 6, usb={**self.GOOD_USB, "manufacturer": "Evil Corp"})                     # wrong USB strings
+            self.fake_pad(d, 7, usb={**self.GOOD_USB, "product": "Controller"})
+            self.fake_pad(d, 8, usb={**self.GOOD_USB, "idProduct": "0df2"})
+            self.fake_pad(d, 9, usb={k: v for k, v in self.GOOD_USB.items() if k != "product"})         # string missing
+            os.makedirs(os.path.join(d, "class", "hidraw", "hidraw10"))                                 # no device at all
+            sysfs = os.path.join(d, "class", "hidraw")
+            macs = {f"/dev/hidraw{i}": f"AA:00:00:00:00:{i:02d}" for i in range(11)}
+            self.assertEqual(h.usb_pad_macs(sysfs, "/dev", macs.__getitem__), {"AA:00:00:00:00:00"})
             self.assertEqual(h.usb_pad_macs(os.path.join(d, "missing"), "/dev", macs.__getitem__), set())
 
     def test_usb_pad_macs_skips_a_node_that_cannot_be_read(self):
         h = self.load_helper()
         with tempfile.TemporaryDirectory() as d:
-            os.makedirs(os.path.join(d, "hidraw0", "device"))
-            with open(os.path.join(d, "hidraw0", "device", "uevent"), "w") as f:
-                f.write("HID_ID=0003:0000054C:00000CE6\n")
+            self.fake_pad(d, 0)
 
             def broken(_):
                 raise OSError(13, "Permission denied")
-            self.assertEqual(h.usb_pad_macs(d, "/dev", broken), set())
+            self.assertEqual(h.usb_pad_macs(os.path.join(d, "class", "hidraw"), "/dev", broken), set())
+
+    def test_an_existing_pairing_that_is_not_a_dualsense_is_never_replaced(self):
+        h = self.load_helper()
+        adapter, pad = "AA:BB:CC:DD:EE:FF", "11:22:33:44:55:66"
+        with tempfile.TemporaryDirectory() as base:
+            os.mkdir(os.path.join(base, adapter))
+            info = os.path.join(base, adapter, pad, "info")
+            os.makedirs(os.path.dirname(info))
+            keyboard = "[General]\nName=Some Keyboard\n\n[LinkKey]\nKey=" + "A" * 32 + "\nType=4\n"
+            with open(info, "w") as f:
+                f.write(keyboard)
+            calls = []
+            with self.assertRaises(SystemExit) as cm:
+                h.install(base, adapter, pad, self.pairing("F" * 32), lambda: calls.append(1))
+            self.assertIn("something other than a DualSense", str(cm.exception))
+            with open(info) as f:
+                self.assertEqual(f.read(), keyboard)                 # untouched
+            self.assertEqual(calls, [])                              # bluetoothd not restarted
 
     @staticmethod
     def load_helper():

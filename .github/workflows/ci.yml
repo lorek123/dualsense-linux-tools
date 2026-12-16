@@ -23,8 +23,6 @@ jobs:
         run: bash -n install.sh
       - name: udev rules
         run: udevadm verify src/dualsense_linux_tools/data/70-dualsense.rules
-      - name: polkit policy is well-formed XML
-        run: python3 -c "import xml.dom.minidom as m; m.parse('src/dualsense_linux_tools/data/local.dualsense.pair.policy')"
       - name: codespell
         run: pipx run codespell
   secrets:
@@ -64,5 +62,4 @@ jobs:
           dpkg-deb --contents /tmp/deb/*.deb | grep -q usr/libexec/dualsense-pair-helper
           dpkg-deb --extract /tmp/deb/*.deb /tmp/debx
           udevadm verify /tmp/debx/usr/lib/udev/rules.d/70-dualsense.rules
-          python3 -c "import xml.dom.minidom as m; m.parse('/tmp/debx/usr/share/polkit-1/actions/local.dualsense.pair.policy')"
           PYTHONPATH=/tmp/debx/usr/lib/python3/dist-packages python3 -m dualsense_linux_tools --version

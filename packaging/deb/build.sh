@@ -13,7 +13,7 @@ py=$pkg/usr/lib/python3/dist-packages
 data=$top/src/dualsense_linux_tools/data
 
 mkdir -p "$py" "$pkg/usr/bin" "$pkg/usr/libexec" "$pkg/usr/lib/udev/rules.d" "$pkg/usr/lib/systemd/user" \
-         "$pkg/usr/share/polkit-1/actions" "$pkg/usr/share/applications" "$pkg/usr/share/doc/dualsense-linux-tools" "$pkg/DEBIAN"
+         "$pkg/usr/share/applications" "$pkg/usr/share/doc/dualsense-linux-tools" "$pkg/DEBIAN"
 cp -R "$top/src/dualsense_linux_tools" "$py/"
 find "$py" -name __pycache__ -type d -prune -exec rm -r {} +
 
@@ -24,10 +24,8 @@ done
 
 install -m 0644 "$data/70-dualsense.rules" "$pkg/usr/lib/udev/rules.d/70-dualsense.rules"
 install -m 0755 "$data/dualsense-pair-helper" "$pkg/usr/libexec/dualsense-pair-helper"
-# Packaged install: the helper lives in /usr/libexec and asks for a password (the passwordless variant is opt-in, see SECURITY.md).
-sed -e 's#/usr/local/libexec/#/usr/libexec/#' -e 's#<allow_active>yes<#<allow_active>auth_admin_keep<#' \
-    "$data/local.dualsense.pair.policy" > "$pkg/usr/share/polkit-1/actions/local.dualsense.pair.policy"
-chmod 0644 "$pkg/usr/share/polkit-1/actions/local.dualsense.pair.policy"
+# The helper asks for the administrator's password (polkit's generic pkexec action). Passwordless pairing is opt-in:
+# `dualsense-linux-tools setup --system --apply` adds a polkit rule for the user who runs it (see SECURITY.md).
 
 unit() {   # name, description, subcommand and arguments
     printf '[Unit]\nDescription=%s\n\n[Service]\nExecStart=/usr/bin/python3 -m dualsense_linux_tools %s\nRestart=always\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n' \

@@ -24,9 +24,20 @@ PWCONF = os.path.join(CONF, "pipewire", "pipewire.conf.d")
 APPCONF = os.path.join(CONF, "dualsense-linux-tools")
 SERVICES = ("ds-power.service", "ds-stream.service")
 HELPER = "/usr/local/libexec/dualsense-pair-helper"
-PACKAGED_HELPER = "/usr/libexec/dualsense-pair-helper"      # the .deb puts the helper, its polkit action and the udev rule here
+PACKAGED_HELPER = "/usr/libexec/dualsense-pair-helper"      # the .deb puts the helper and the udev rule here
 RULE_FILE = "/etc/polkit-1/rules.d/49-dualsense-pair.rules"
-RULE_OPT_OUT = "/etc/dualsense-linux-tools/no-polkit-rule"   # an empty file here stops the .deb from writing the rule
+RULE_MARK = "Written by dualsense-linux-tools"              # in the rule's first line: only a file that has it is ever removed
+LEGACY_ACTION = "/usr/share/polkit-1/actions/local.dualsense.pair.policy"   # older versions installed it
+
+
+def legacy_action_open(path=LEGACY_ACTION):
+    """True for the action file that setup/install.sh used to install: it let every local user at the console run the helper
+    (allow_active=yes). The .deb's own copy asked for an admin password and is left to dpkg."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return "<allow_active>yes<" in f.read()
+    except OSError:
+        return False
 
 SINK = """# Virtual output "{desc}": apps play here, ds_stream sends it to the pad.
 context.objects = [
@@ -160,11 +171,6 @@ def udev_rule_present(dirs=("/etc/udev/rules.d", "/usr/lib/udev/rules.d", "/lib/
     return False
 
 
-def read_only(path):
-    out = subprocess.run(["findmnt", "-no", "OPTIONS", "-T", path], capture_output=True, text=True).stdout
-    return "ro" in out.strip().replace("\n", ",").split(",")
-
-
 def polkit_rule(user, helper):
     """Approve the pairing helper for `user` without a password, also for processes outside a login session (the ds-power
     service). Safe only because the helper itself refuses anything but a DualSense that is attached by USB right now."""
@@ -173,27 +179,12 @@ def polkit_rule(user, helper):
     # pkexec reports the REAL path of the program to polkit (checked: a call through a symlink matches a rule for the target), and
     # /usr/local is a symlink to /var/usrlocal on Fedora Atomic/Bazzite: name both, or the rule never matches there.
     programs = ", ".join(json.dumps(p) for p in sorted({helper, os.path.realpath(helper)}))
-    return ("// Written by dualsense-linux-tools (setup --system, or the .deb's postinst): the pairing helper may run for this user without a password.\n"
+    return (f"// {RULE_MARK} (setup --system): the pairing helper may run for this user without a password.\n"
             "polkit.addRule(function(action, subject) {\n"
             f'  if (subject.user != "{user}") return;\n'
-            '  if (action.id == "local.dualsense.pair" ||\n'
-            f'      (action.id == "org.freedesktop.policykit.exec" && [{programs}].indexOf(action.lookup("program")) >= 0))\n'
+            f'  if (action.id == "org.freedesktop.policykit.exec" && [{programs}].indexOf(action.lookup("program")) >= 0)\n'
             "    return polkit.Result.YES;\n"
             "});\n")
-
-
-def write_rule_file(user, helper=PACKAGED_HELPER, path=RULE_FILE, opt_out=RULE_OPT_OUT):
-    """.deb postinst: write the polkit rule for the user who installed the package (never for root, never over an existing
-    file, never when the opt-out file exists). Returns True when it wrote the file."""
-    if user == "root" or os.path.exists(opt_out) or os.path.exists(path) or not os.path.isdir(os.path.dirname(path)):
-        return False
-    text = polkit_rule(user, helper)                    # refuses odd user names
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        f.write(text)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
-    return True
 
 
 def run_root(r, priv, cmds):
@@ -222,33 +213,51 @@ def polkit_rule_cmds(helper, tmp):
 
 
 def install_system(r):
-    """udev rule, pairing helper and polkit rule/action: needs root once, and asks for the password once."""
+    """udev rule, pairing helper and the user's polkit rule: needs root once, and asks for the password once."""
     priv = shutil.which("pkexec") or shutil.which("sudo")
     if not priv:
         sys.exit("--system needs pkexec or sudo")
     tmp, cmds = [], []
     try:
         if os.path.exists(PACKAGED_HELPER):              # .deb install: do not put a second copy next to the packaged one
-            print(f"-- packaged install found ({PACKAGED_HELPER}): udev rule, helper and polkit action are the package's; adding only the polkit rule")
+            print(f"-- packaged install found ({PACKAGED_HELPER}): udev rule and helper are the package's; adding only the polkit rule")
             cmds += polkit_rule_cmds(PACKAGED_HELPER, tmp)
         else:
-            print("-- udev rule, pairing helper, polkit action/rule (one root step: the password is asked once)")
+            print("-- udev rule, pairing helper, polkit rule (one root step: the password is asked once)")
             cmds += [["install", "-m", "0644", os.path.join(DATA_DIR, "70-dualsense.rules"), "/etc/udev/rules.d/70-dualsense.rules"],
                      ["udevadm", "control", "--reload"],
                      ["udevadm", "trigger", "--subsystem-match=hidraw"],
                      ["install", "-D", "-m", "0755", "-o", "root", "-g", "root",
                       os.path.join(DATA_DIR, "dualsense-pair-helper"), HELPER]]
-            actions = "/usr/share/polkit-1/actions"
-            if not read_only(actions):
-                cmds.append(["install", "-m", "0644", "-o", "root", "-g", "root",
-                             os.path.join(DATA_DIR, "local.dualsense.pair.policy"), actions + "/local.dualsense.pair.policy"])
-            else:
-                print("   /usr is read-only: no polkit action file; the rule below approves the helper by its path")
             cmds += polkit_rule_cmds(HELPER, tmp)
+        if legacy_action_open():
+            print(f"   removing {LEGACY_ACTION} (an older version installed it: it let any local user at the console run the helper)")
+            cmds.append(["rm", "-f", LEGACY_ACTION])
         run_root(r, priv, cmds)
     finally:
         for t in tmp:
             os.remove(t)
+
+
+def uninstall_system(r):
+    """Remove what --system put in place as root (one privileged call): the user's polkit rule if it is ours, the helper, and the
+    action file older versions installed. The udev rule stays: it is what gives the user access to the pad."""
+    priv = shutil.which("pkexec") or shutil.which("sudo")
+    cmds = []
+    try:
+        with open(RULE_FILE, encoding="utf-8", errors="replace") as f:
+            if RULE_MARK in f.read():
+                cmds.append(["rm", "-f", RULE_FILE])
+            else:
+                print(f"   {RULE_FILE} is not ours: left alone")
+    except OSError:
+        pass
+    cmds += [["rm", "-f", f] for f in (HELPER, LEGACY_ACTION if legacy_action_open() else None) if f and os.path.exists(f)]
+    if cmds and not priv:
+        sys.exit("--uninstall --system needs pkexec or sudo")
+    run_root(r, priv, cmds)
+    if os.path.exists(PACKAGED_HELPER):
+        print(f"The package's helper {PACKAGED_HELPER} stays: remove it with the package (apt remove dualsense-linux-tools).")
 
 
 def migrate_old_names(r):
@@ -275,7 +284,8 @@ def uninstall(r, purge):
         print("  remove", APPCONF)
         if r.apply:
             shutil.rmtree(APPCONF)
-    print(f"Left in place: /etc/udev/rules.d/70-dualsense.rules and {HELPER} (remove them yourself if wanted), BlueZ pairing.")
+    print("Left in place: /etc/udev/rules.d/70-dualsense.rules, BlueZ pairing, and the root helper with its polkit rule "
+          "(add --system to remove those).")
     print("The virtual outputs disappear at the next PipeWire restart or login.")
 
 
@@ -284,7 +294,7 @@ def main():
     ap.add_argument("--apply", action="store_true", help="really do it (default: dry run)")
     ap.add_argument("--no-services", action="store_true", help="write files but do not enable/start the services")
     ap.add_argument("--autostart", action="store_true", help="start the settings app in the tray at login")
-    ap.add_argument("--system", action="store_true", help="install the udev rule and pairing helper (root, once)")
+    ap.add_argument("--system", action="store_true", help="install the udev rule, pairing helper and your polkit rule (root, once); with --uninstall: remove the helper and the rule")
     ap.add_argument("--ignore-missing", action="store_true", help="continue although required dependencies are missing")
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--purge", action="store_true", help="with --uninstall: also delete ~/.config/dualsense-linux-tools")
@@ -293,6 +303,8 @@ def main():
     print("== APPLYING changes ==" if a.apply else "== DRY RUN: nothing is changed (add --apply) ==")
     if a.uninstall:
         uninstall(r, a.purge)
+        if a.system:
+            uninstall_system(r)
         return 0
 
     print("-- checking dependencies")

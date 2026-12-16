@@ -394,7 +394,7 @@ def auto_pair(a, mac, node):
     cmd = [sys.executable, "-m", "dualsense_linux_tools.pair", "--device", node]
     print(f"auto-pair: checking which host pad {mac.upper()} is paired to" + ("" if a.run else " (dry run)"), flush=True)
     # own process group: on a timeout the whole group (pair.py and the pkexec under it) is killed, not only the child
-    p = subprocess.Popen(cmd + (["--install"] if a.run else []), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    p = subprocess.Popen(cmd + (["--install", "--no-prompt"] if a.run else []), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          start_new_session=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(q for q in sys.path if q)})
     try:
         out, _ = p.communicate(timeout=AUTO_PAIR_TIMEOUT)

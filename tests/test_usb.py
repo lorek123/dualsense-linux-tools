@@ -207,7 +207,9 @@ class PolkitRuleTest(unittest.TestCase):
         rule = setup_cmd.polkit_rule("lorek", "/usr/local/libexec/dualsense-pair-helper")
         self.assertIn('subject.user != "lorek"', rule)
         self.assertIn('["/usr/local/libexec/dualsense-pair-helper"].indexOf(action.lookup("program")) >= 0', rule)
-        self.assertIn('"local.dualsense.pair"', rule)
+        self.assertIn('action.id == "org.freedesktop.policykit.exec"', rule)
+        self.assertNotIn("local.dualsense.pair", rule)               # no own action any more: nothing but the helper is matched
+        self.assertIn(setup_cmd.RULE_MARK, rule.splitlines()[0])      # the marker that uninstall and postrm look for
         self.assertNotIn("subject.local", rule)                     # the service has no login session
         self.assertNotIn("subject.active", rule)
 
@@ -250,47 +252,47 @@ class PackagedInstallTest(unittest.TestCase):
         self.assertIn("49-dualsense-pair.rules", text)
         self.assertNotIn("70-dualsense.rules", text)
         self.assertNotIn("/usr/local/libexec", text)
-        self.assertNotIn("local.dualsense.pair.policy", text)
+        self.assertNotIn(".policy", text)
 
 
-class RuleFileTest(unittest.TestCase):
+class LegacyAndUninstallTest(unittest.TestCase):
     def setUp(self):
         from dualsense_linux_tools import setup_cmd
         self.S = setup_cmd
         self.tmp = tempfile.TemporaryDirectory()
-        self.path = os.path.join(self.tmp.name, "49-dualsense-pair.rules")
-        self.opt_out = os.path.join(self.tmp.name, "no-polkit-rule")
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def write(self, user):
-        return self.S.write_rule_file(user, "/usr/libexec/dualsense-pair-helper", self.path, self.opt_out)
+    def put(self, name, text):
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
 
-    def test_writes_the_rule_once_for_the_installing_user(self):
-        self.assertTrue(self.write("lorek"))
-        with open(self.path) as f:
-            text = f.read()
-        self.assertIn('subject.user != "lorek"', text)
-        self.assertIn("Written by dualsense-linux-tools", text)              # the marker postrm looks for
-        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o644)
-        self.assertFalse(os.path.exists(self.path + ".tmp"))
-        self.assertFalse(self.write("someone-else"))                         # never over an existing file
-        with open(self.path) as f:
-            self.assertIn('"lorek"', f.read())
+    def test_only_the_open_action_file_counts_as_legacy(self):
+        open_ = self.put("a.policy", "<defaults><allow_active>yes</allow_active></defaults>")
+        strict = self.put("b.policy", "<defaults><allow_active>auth_admin_keep</allow_active></defaults>")
+        self.assertTrue(self.S.legacy_action_open(open_))
+        self.assertFalse(self.S.legacy_action_open(strict))                 # the old .deb's file is left to dpkg
+        self.assertFalse(self.S.legacy_action_open(os.path.join(self.tmp.name, "missing")))
 
-    def test_not_for_root_not_when_opted_out_not_without_a_rules_folder(self):
-        self.assertFalse(self.write("root"))
-        open(self.opt_out, "w").close()
-        self.assertFalse(self.write("lorek"))
-        self.assertFalse(os.path.exists(self.path))
-        os.remove(self.opt_out)
-        self.assertFalse(self.S.write_rule_file("lorek", "/h", os.path.join(self.tmp.name, "missing", "r.rules"), self.opt_out))
-
-    def test_odd_user_name_writes_nothing(self):
-        with self.assertRaises(SystemExit):
-            self.write('x"; bad(); "')
-        self.assertFalse(os.path.exists(self.path))
+    def test_uninstall_system_removes_only_our_rule(self):
+        import contextlib
+        import io
+        ours = self.put("ours.rules", self.S.polkit_rule("lorek", "/usr/local/libexec/dualsense-pair-helper"))
+        theirs = self.put("theirs.rules", "// my own rule\n")
+        for path, expect_rm in ((ours, True), (theirs, False)):
+            old = self.S.RULE_FILE, self.S.HELPER, self.S.LEGACY_ACTION
+            self.S.RULE_FILE, self.S.HELPER, self.S.LEGACY_ACTION = path, os.path.join(self.tmp.name, "no-helper"), os.path.join(self.tmp.name, "no-action")
+            out = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out):
+                    self.S.uninstall_system(self.S.Runner(False))                   # dry run
+            finally:
+                self.S.RULE_FILE, self.S.HELPER, self.S.LEGACY_ACTION = old
+            self.assertEqual(f"rm -f {path}" in out.getvalue(), expect_rm, out.getvalue())
+            self.assertEqual("not ours" in out.getvalue(), not expect_rm)
 
 
 class RootBatchTest(unittest.TestCase):

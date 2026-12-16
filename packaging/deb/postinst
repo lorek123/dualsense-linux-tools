@@ -14,18 +14,9 @@ if [ "$1" = configure ]; then
     if command -v py3compile >/dev/null 2>&1; then
         py3compile -p dualsense-linux-tools || true
     fi
-    # Polkit rule for the user who ran `sudo apt install` (or pkexec): the ds-power service has no login session, so a password prompt
-    # for pairing could never be answered there. The helper itself refuses anything but a DualSense attached by USB.
-    # Skipped when the rule file exists, for root, and when /etc/dualsense-linux-tools/no-polkit-rule exists.
-    inst_user=${SUDO_USER:-}
-    if [ -z "$inst_user" ] && [ -n "${PKEXEC_UID:-}" ]; then
-        inst_user=$(getent passwd "$PKEXEC_UID" | cut -d: -f1)
-    fi
-    if [ -n "$inst_user" ] && command -v python3 >/dev/null 2>&1; then
-        if python3 -I -c 'import sys; from dualsense_linux_tools import setup_cmd as s; sys.exit(0 if s.write_rule_file(sys.argv[1]) else 1)' "$inst_user" 2>/dev/null; then
-            echo "dualsense-linux-tools: polkit rule written for $inst_user (automatic USB pairing; opt out: touch /etc/dualsense-linux-tools/no-polkit-rule and remove /etc/polkit-1/rules.d/49-dualsense-pair.rules)."
-        fi
-    fi
+    # Automatic pairing from the background service needs a polkit rule that approves the helper without a password. That is a
+    # decision for the user, not the package: nothing is written here.
+    echo "dualsense-linux-tools: pairing asks for the administrator's password. For automatic pairing when a pad is plugged in, run once as your user: dualsense-linux-tools setup --system --apply"
     echo "dualsense-linux-tools: log out and in again (or run: systemctl --user start ds-power ds-stream) to start the services."
 fi
 exit 0

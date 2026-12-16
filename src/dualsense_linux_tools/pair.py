@@ -11,9 +11,11 @@ Layout (see README notes): report 0x0A = [0x0A][adapter addr, little-endian 6]
 [link key 16] (27 bytes over USB incl. 4 trailing zero bytes, no CRC). Report 0x09 = [0x09][pad addr 6 LE]
 [class 3][current host addr 6 LE].
 """
-import argparse, fcntl, glob, json, os, subprocess, sys, time
+import argparse, fcntl, glob, json, os, re, shlex, subprocess, sys, time
 
-VID, PID = "054C", "0CE6"
+VID, PID = "054C", "0CE6"                                  # the standard DualSense; the Edge (0DF2) is not tested and not supported
+MAC = re.compile(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}")
+HELPERS = ("/usr/libexec/dualsense-pair-helper", "/usr/local/libexec/dualsense-pair-helper")   # the .deb; setup --system / install.sh
 
 
 def ioc(n, nr):  # HIDIOCSFEATURE = 0x06, HIDIOCGFEATURE = 0x07
@@ -40,6 +42,23 @@ def find_usb_hidraw(want=None):
     return found[0]
 
 
+def write_private(path, text, mode="w"):
+    """Write a file only the user can read. A symlink at `path` is refused (O_NOFOLLOW) instead of followed, the mode is set
+    even when the file already existed, and under sudo the file is handed to the user through the descriptor, not the path."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        sid = os.environ.get("SUDO_UID")
+        if sid:
+            os.fchown(fd, int(sid), int(os.environ.get("SUDO_GID", sid)))
+        with os.fdopen(fd, mode) as f:
+            fd = None
+            f.write(text)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def mac(b):  # little-endian wire bytes -> printable
     return ":".join(f"{x:02X}" for x in reversed(b))
 
@@ -47,7 +66,7 @@ def mac(b):  # little-endian wire bytes -> printable
 def adapter_addr():
     out = subprocess.run(["bluetoothctl", "list"], capture_output=True, text=True).stdout
     for line in out.splitlines():
-        if line.startswith("Controller"):
+        if line.startswith("Controller") and len(line.split()) > 1 and MAC.fullmatch(line.split()[1].upper()):
             return line.split()[1].upper()
     sys.exit("No Bluetooth adapter found via bluetoothctl.")
 
@@ -82,9 +101,7 @@ def backup_host_table(fd, pad):
         print(f"host table  not readable ({e}); only the host address is backed up")
         return None
     path = os.path.join(state_dir(), f"backup-hosttable-{pad.replace(':', '')}-{int(time.time())}.json")
-    fdo = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fdo, "w") as f:
-        json.dump({"controller": pad, "report_0b": b.hex()}, f)
+    write_private(path, json.dumps({"controller": pad, "report_0b": b.hex()}))
     return path
 
 
@@ -92,8 +109,10 @@ def state_dir():
     home = os.path.expanduser("~" + os.environ["SUDO_USER"]) if os.environ.get("SUDO_USER") else os.path.expanduser("~")
     d = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.join(home, ".local", "state")), "dualsense-linux-tools")
     os.makedirs(d, mode=0o700, exist_ok=True)
+    if os.path.islink(d):
+        sys.exit(f"refusing: {d} is a symlink")
     if os.environ.get("SUDO_UID"):                           # run through sudo: keep the folder the user's
-        os.chown(d, int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", os.environ["SUDO_UID"])))
+        os.chown(d, int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", os.environ["SUDO_UID"])), follow_symlinks=False)
     return d
 
 
@@ -116,10 +135,17 @@ def marker_set(pad, adapter):
     except (OSError, ValueError):
         d = {}
     d[f"{pad}|{adapter}"] = int(time.time())
-    json.dump(d, open(p, "w"))
-    sid = os.environ.get("SUDO_UID")
-    if sid:
-        os.chown(p, int(sid), int(os.environ.get("SUDO_GID", sid)))
+    write_private(p, json.dumps(d))
+
+
+def root_step_approved(helper):
+    """True when pkexec would run the helper without asking anyone. With no authentication agent a call that needs one fails at
+    once instead of waiting, and a call that is approved reaches the helper, which answers a missing argument with its usage line."""
+    try:
+        r = subprocess.run(["pkexec", "--disable-internal-agent", helper], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "usage: dualsense-pair-helper" in (r.stdout + r.stderr)
 
 
 def bluez_paired(pad):
@@ -132,6 +158,9 @@ def main():
     ap.add_argument("--apply", action="store_true", help="actually write to the controller")
     ap.add_argument("--force", action="store_true", help="re-pair with a fresh key even if the pad already reports this adapter as host")
     ap.add_argument("--device", help="hidraw node of the USB pad to pair (needed when several pads are on cables)")
+    ap.add_argument("--no-prompt", action="store_true",
+                    help="with --install: nobody can answer a password prompt (a service); check that the root step is approved BEFORE "
+                         "the pad is written, and stop if it is not")
     ap.add_argument("--install", action="store_true",
                     help="with --apply: also install the BlueZ pairing file with pkexec and delete the staged copy (used by ds_power auto-pairing)")
     a = ap.parse_args()
@@ -159,9 +188,12 @@ def main():
         print("Pad reports this adapter as host, but the key is not known to be current "
               f"({'no BlueZ bond' if not bluez_paired(pad) else 'not paired by this tool'}): re-pairing with a fresh key.")
 
+    helper = next((h for h in HELPERS if os.access(h, os.X_OK)), None)
+    if a.apply and a.install and a.no_prompt and not (helper and root_step_approved(helper)):
+        sys.exit("pkexec step is not approved without a password (no pairing helper, or no polkit rule for it): the pad was NOT "
+                 "written. Run `dualsense-linux-tools setup --system --apply` once, or pair by hand with --install.")
     backup = os.path.join(state_dir(), f"backup-{pad.replace(':', '')}-{int(time.time())}.json")
-    with open(backup, "w") as f:
-        json.dump({"controller": pad, "previous_host": cur_host, "report_09": info.hex()}, f)
+    write_private(backup, json.dumps({"controller": pad, "previous_host": cur_host, "report_09": info.hex()}))
     print(f"backup       {backup}")
     if a.apply:                                              # a dry run writes nothing, so it needs no table backup
         table = backup_host_table(fd, pad)
@@ -185,11 +217,12 @@ def main():
     fcntl.ioctl(fd, ioc(20, 0x07), verify)
     print(f"written. report 0x09 now reports host {mac(verify[10:16])}")
 
-    os.makedirs(os.path.join(state_dir(), "staged"), mode=0o700, exist_ok=True)
-    staged = os.path.join(state_dir(), "staged", "info")
-    fdi = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fdi, "w") as out:
-        out.write(f"""[General]
+    staged_dir = os.path.join(state_dir(), "staged")
+    os.makedirs(staged_dir, mode=0o700, exist_ok=True)
+    if os.path.islink(staged_dir):
+        sys.exit(f"refusing: {staged_dir} is a symlink")
+    staged = os.path.join(staged_dir, "info")
+    write_private(staged, f"""[General]
 Name=DualSense Wireless Controller
 Class=0x002508
 SupportedTechnologies=BR/EDR;
@@ -210,14 +243,11 @@ Version=256
 """)
     dest = f"/var/lib/bluetooth/{adapter}/{pad}"
     if a.install:
-        # /usr/libexec: the .deb; /usr/local/libexec: setup --system / install.sh --system
-        helper = next((h for h in ("/usr/libexec/dualsense-pair-helper", "/usr/local/libexec/dualsense-pair-helper")
-                       if os.access(h, os.X_OK)), None)
         if helper:
             with open(staged, "rb") as f:
                 r = subprocess.run(["pkexec", helper, adapter, pad], stdin=f)
         else:
-            cmd = f"mkdir -p {dest} && install -m 600 {staged} {dest}/info && systemctl restart bluetooth"
+            cmd = f"mkdir -p {shlex.quote(dest)} && install -m 600 {shlex.quote(staged)} {shlex.quote(dest)}/info && systemctl restart bluetooth"
             r = subprocess.run(["pkexec", "sh", "-c", cmd])
         if r.returncode == 0:
             os.remove(staged)                                    # holds the link key: do not leave it around
@@ -228,7 +258,7 @@ Version=256
             sys.exit(1)
         return
     print(f"\nStaged BlueZ info at {staged}. Install it and restart bluetoothd:")
-    print(f"  pkexec sh -c 'mkdir -p {dest} && install -m 600 {staged} {dest}/info && systemctl restart bluetooth'")
+    print("  pkexec sh -c " + shlex.quote(f"mkdir -p {shlex.quote(dest)} && install -m 600 {shlex.quote(staged)} {shlex.quote(dest)}/info && systemctl restart bluetooth"))
     print("Then unplug the cable and press the PS button.")
 
 
