@@ -494,6 +494,36 @@ class MissingDualsensectlTest(unittest.TestCase):
         self.assertEqual(S.service_path(which=lambda n: None), "")
 
 
+class GitleaksMacRuleTest(unittest.TestCase):
+    """.gitleaks.toml fails CI on a Bluetooth address that is not a made-up example: the allowlist must stay tight."""
+
+    def setUp(self):
+        try:
+            import tomllib
+        except ImportError:
+            self.skipTest("tomllib needs Python 3.11")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, ".gitleaks.toml"), "rb") as f:
+            rule = next(r for r in tomllib.load(f)["rules"] if r["id"] == "unexpected-bluetooth-address")
+        import re
+        self.find = re.compile(rule["regex"])
+        self.allowed = [re.compile(x) for x in rule["allowlist"]["regexes"]]
+
+    def flagged(self, addr):
+        return bool(self.find.search(addr)) and not any(a.search(addr) for a in self.allowed)
+
+    def test_the_made_up_examples_pass(self):
+        for a in ("AA:BB:CC:11:22:33", "aa:bb:cc:dd:ee:ff", "aa:bb:cc:44:55:66", "aa:00:00:00:00:01", "AA:00:00:00:00:03",
+                  "02:00:00:00:00:01", "00:00:00:00:00:00", "aa:aa:aa:aa:aa:aa", "BB:BB:BB:BB:BB:BB", "11:22:33:44:55:66",
+                  "ff:ee:dd:cc:bb:aa"):
+            self.assertFalse(self.flagged(a), a)
+
+    def test_anything_that_looks_real_is_flagged(self):
+        for a in ("3c:22:fb:12:34:56", "A4:C1:38:00:00:01", "aa:bb:dd:11:22:33", "aa:00:00:00:01:01", "11:22:33:44:55:67",
+                  "02:00:00:00:01:01"):
+            self.assertTrue(self.flagged(a), a)
+
+
 class KillGroupTest(unittest.TestCase):
     def test_a_survivor_that_keeps_the_pipe_open_does_not_block_us(self):
         # like the root helper under pkexec: another session, so the group kill cannot reach it, and it holds our pipe

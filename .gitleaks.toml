@@ -1,0 +1,25 @@
+# gitleaks configuration (CI job "secrets" and the pre-commit hook pick this file up from the repository root).
+title = "dualsense-linux-tools"
+
+[extend]
+useDefault = true          # keep gitleaks' own rules for keys and tokens
+
+# The default rules do not know what is private in this project: the address of a real pad, PC or console. Examples, tests
+# and docs use made-up addresses only; anything else that looks like a Bluetooth address fails the check. A real address
+# cannot be named here (that would publish it), so this is an allowlist of the made-up ones.
+[[rules]]
+id = "unexpected-bluetooth-address"
+description = "A full MAC address that is not one of the made-up examples"
+regex = '''(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b'''
+keywords = [":"]
+tags = ["privacy"]
+
+[rules.allowlist]
+description = "made-up addresses used in docs and tests"
+regexes = [
+  '''(?i)^aa:bb:cc:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}$''',      # aa:bb:cc:11:22:33, aa:bb:cc:dd:ee:ff, ...
+  '''(?i)^(?:aa|02):00:00:00:00:0[0-9a-f]$''',                   # aa:00:00:00:00:01 (02: locally administered)
+  '''(?i)^(?:(?:00:){5}00|(?:aa:){5}aa|(?:bb:){5}bb|(?:cc:){5}cc)$''',
+  '''(?i)^11:22:33:44:55:66$''',
+  '''(?i)^ff:ee:dd:cc:bb:aa$''',
+]

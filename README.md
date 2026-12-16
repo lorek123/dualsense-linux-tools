@@ -102,7 +102,7 @@ python3 -m unittest discover -s tests      # hardware-free tests
 uvx ruff check . ; uvx --from shellcheck-py shellcheck -x install.sh install-user.sh
 pre-commit install                          # ruff, shellcheck, codespell, gitleaks on every commit
 ```
-CI (GitHub Actions) runs ruff, shellcheck, actionlint, `udevadm verify`, codespell, gitleaks, the tests and a wheel build.
+CI (GitHub Actions) runs ruff, shellcheck, actionlint, `udevadm verify`, codespell, gitleaks (with a rule that fails on any Bluetooth address that is not a made-up example, `.gitleaks.toml`), the tests and a wheel build.
 
 ## How this was made
 Built with Claude (Anthropic's AI assistant) in Claude Code, and checked by independent read-only AI review passes. The commit trailers say so. The protocol findings and the pairing were checked by the maintainer on real pads; the settings app and the audio path were verified by hand, not by automated tests (the unit tests cover pairing, the root helper, the installers and the services' failure handling).
