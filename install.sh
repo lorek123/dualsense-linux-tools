@@ -103,17 +103,23 @@ fi
 
 # ------------------------------------------------------------------ udev rule
 if [ $SYSTEM = 1 ]; then
-  echo "-- udev rule (hidraw access for your user, needs root)"
-  run $SUDO install -m 0644 "$DIR/src/dualsense_linux_tools/data/70-dualsense.rules" /etc/udev/rules.d/70-dualsense.rules
-  run $SUDO udevadm control --reload
-  run $SUDO udevadm trigger --subsystem-match=hidraw
-  echo "-- pairing helper (lets pair.py --install / auto-pair install the BlueZ pairing without a password prompt)"
-  run $SUDO install -D -m 0755 -o root -g root "$DIR/src/dualsense_linux_tools/data/dualsense-pair-helper" /usr/local/libexec/dualsense-pair-helper
+  HELPER=/usr/local/libexec/dualsense-pair-helper
+  if [ -x /usr/libexec/dualsense-pair-helper ]; then   # the .deb is installed: its udev rule and helper are used, only the polkit rule is added
+    HELPER=/usr/libexec/dualsense-pair-helper
+    echo "-- packaged install found ($HELPER): using its udev rule and helper"
+  else
+    echo "-- udev rule (hidraw access for your user, needs root)"
+    run $SUDO install -m 0644 "$DIR/src/dualsense_linux_tools/data/70-dualsense.rules" /etc/udev/rules.d/70-dualsense.rules
+    run $SUDO udevadm control --reload
+    run $SUDO udevadm trigger --subsystem-match=hidraw
+    echo "-- pairing helper (lets pair.py --install / auto-pair install the BlueZ pairing without a password prompt)"
+    run $SUDO install -D -m 0755 -o root -g root "$DIR/src/dualsense_linux_tools/data/dualsense-pair-helper" "$HELPER"
+  fi
   if [ -d /etc/polkit-1/rules.d ]; then   # approve the helper for this user, also for the ds-power service (it has no login session)
     echo "   polkit rule: the helper runs for $(id -un) without a password (it only accepts a DualSense attached by USB)"
     RULE=$(mktemp)
     python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from dualsense_linux_tools import setup_cmd as s; sys.stdout.write(s.polkit_rule(sys.argv[2], sys.argv[3]))' \
-      "$DIR/src" "$(id -un)" /usr/local/libexec/dualsense-pair-helper > "$RULE"
+      "$DIR/src" "$(id -un)" "$HELPER" > "$RULE"
     run $SUDO install -m 0644 -o root -g root "$RULE" /etc/polkit-1/rules.d/49-dualsense-pair.rules
     rm -f "$RULE"
   fi

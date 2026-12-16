@@ -8,7 +8,7 @@ and shows what would be written. With --apply it writes feature report 0x0A
 root; see the printed command.
 
 Layout (see README notes): report 0x0A = [0x0A][adapter addr, little-endian 6]
-[link key 16] (27 bytes over USB incl. 4 trailing zero bytes, no CRC). Report 0x09 = [0x09][pad addr 6 LE]
+[link key 16] (27 bytes over USB incl. 4 trailing bytes: the report's optional CRC field, sent as zero). Report 0x09 = [0x09][pad addr 6 LE]
 [class 3][current host addr 6 LE].
 """
 import argparse, fcntl, glob, json, os, re, shlex, subprocess, sys, time
@@ -138,14 +138,19 @@ def marker_set(pad, adapter):
     write_private(p, json.dumps(d))
 
 
-def root_step_approved(helper):
-    """True when pkexec would run the helper without asking anyone. With no authentication agent a call that needs one fails at
-    once instead of waiting, and a call that is approved reaches the helper, which answers a missing argument with its usage line."""
+def check_root_step(helper, adapter, pad):
+    """(ok, reason): would the root step go through right now? Runs the helper's own `--check` (every refusal of the real run,
+    no write) through pkexec WITHOUT an authentication agent, so nothing waits for a password and the pad is not touched
+    before we know. Not approved by polkit, an older helper without --check, or a helper refusal all give ok=False."""
     try:
-        r = subprocess.run(["pkexec", "--disable-internal-agent", helper], capture_output=True, text=True, timeout=15)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return "usage: dualsense-pair-helper" in (r.stdout + r.stderr)
+        r = subprocess.run(["pkexec", "--disable-internal-agent", helper, "--check", adapter, pad],
+                           capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e) or "timeout"
+    if r.stdout.strip() == "ok":
+        return True, ""
+    lines = (r.stderr or r.stdout).strip().splitlines()
+    return False, lines[-1] if lines else f"exit {r.returncode}"
 
 
 def bluez_paired(pad):
@@ -189,9 +194,11 @@ def main():
               f"({'no BlueZ bond' if not bluez_paired(pad) else 'not paired by this tool'}): re-pairing with a fresh key.")
 
     helper = next((h for h in HELPERS if os.access(h, os.X_OK)), None)
-    if a.apply and a.install and a.no_prompt and not (helper and root_step_approved(helper)):
-        sys.exit("pkexec step is not approved without a password (no pairing helper, or no polkit rule for it): the pad was NOT "
-                 "written. Run `dualsense-linux-tools setup --system --apply` once, or pair by hand with --install.")
+    if a.apply and a.install and a.no_prompt:                # a service: find out BEFORE the pad is written whether the root step works
+        ok, why = check_root_step(helper, adapter, pad) if helper else (False, "no pairing helper installed")
+        if not ok:
+            sys.exit(f"pkexec step would fail ({why}): the pad was NOT written. If it is not approved without a password, run "
+                     "`dualsense-linux-tools setup --system --apply` once, or pair by hand with --install.")
     backup = os.path.join(state_dir(), f"backup-{pad.replace(':', '')}-{int(time.time())}.json")
     write_private(backup, json.dumps({"controller": pad, "previous_host": cur_host, "report_09": info.hex()}))
     print(f"backup       {backup}")
@@ -201,7 +208,7 @@ def main():
             print(f"host table   {table}")
 
     key = os.urandom(16)
-    rep = bytearray(27)   # the USB descriptor declares 26 payload bytes; the last 4 are unknown, sent as zero
+    rep = bytearray(27)   # the USB descriptor declares 26 payload bytes; the last 4 are the optional CRC field (public descriptor), sent as zero
     rep[0] = 0x0A
     rep[1:7] = bytes(reversed(bytes.fromhex(adapter.replace(":", ""))))
     rep[7:23] = key

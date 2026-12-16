@@ -73,26 +73,35 @@ class PairFilesTest(unittest.TestCase):
             finally:
                 self.pair.subprocess.run = real
 
-    def test_root_step_approval_check(self):
+    def test_root_step_check_reports_why_it_would_fail(self):
         real = self.pair.subprocess.run
         calls = []
 
-        def fake(out):
+        def fake(out="", err="", rc=0):
             def run(cmd, **kw):
                 calls.append(cmd)
-                return type("R", (), {"stdout": "", "stderr": out})()
+                return type("R", (), {"stdout": out, "stderr": err, "returncode": rc})()
             return run
+        h, adapter, pad = "/usr/libexec/dualsense-pair-helper", "AA:BB:CC:DD:EE:FF", "11:22:33:44:55:66"
         try:
-            self.pair.subprocess.run = fake("usage: dualsense-pair-helper ADAPTER_MAC PAD_MAC < info (MACs upper case)\n")
-            self.assertTrue(self.pair.root_step_approved("/usr/libexec/dualsense-pair-helper"))      # reached the helper: approved
-            self.pair.subprocess.run = fake("Error executing command as another user: No authentication agent found.\n")
-            self.assertFalse(self.pair.root_step_approved("/usr/libexec/dualsense-pair-helper"))
-            self.assertIn("--disable-internal-agent", calls[0])                                      # never waits for a prompt
+            self.pair.subprocess.run = fake(out="ok\n")
+            self.assertEqual(self.pair.check_root_step(h, adapter, pad), (True, ""))
+            self.assertEqual(calls[0], ["pkexec", "--disable-internal-agent", h, "--check", adapter, pad])   # no agent: never waits
+            self.pair.subprocess.run = fake(err="refusing: no DualSense with that address is attached by USB\n", rc=1)
+            ok, why = self.pair.check_root_step(h, adapter, pad)
+            self.assertFalse(ok)
+            self.assertIn("attached by USB", why)                                                          # the helper's own refusal
+            self.pair.subprocess.run = fake(err="Error executing command as another user: No authentication agent found.\n", rc=127)
+            ok, why = self.pair.check_root_step(h, adapter, pad)
+            self.assertFalse(ok)
+            self.assertIn("authentication agent", why)                                                     # not approved by polkit
+            self.pair.subprocess.run = fake(err="usage: dualsense-pair-helper ADAPTER_MAC PAD_MAC < info\n", rc=1)
+            self.assertFalse(self.pair.check_root_step(h, adapter, pad)[0])                                 # an older helper without --check
 
             def hang(cmd, **kw):
                 raise self.pair.subprocess.TimeoutExpired(cmd, 15)
             self.pair.subprocess.run = hang
-            self.assertFalse(self.pair.root_step_approved("/h"))
+            self.assertFalse(self.pair.check_root_step(h, adapter, pad)[0])
         finally:
             self.pair.subprocess.run = real
 
@@ -155,6 +164,46 @@ class HelperTest(unittest.TestCase):
             macs = {f"/dev/hidraw{i}": f"AA:00:00:00:00:{i:02d}" for i in range(11)}
             self.assertEqual(h.usb_pad_macs(sysfs, "/dev", macs.__getitem__), {"AA:00:00:00:00:00"})
             self.assertEqual(h.usb_pad_macs(os.path.join(d, "missing"), "/dev", macs.__getitem__), set())
+
+    def test_both_product_strings_seen_in_the_field_are_accepted_but_not_mixed(self):
+        h = self.load_helper()
+        short = {**self.GOOD_USB, "product": "Wireless Controller"}
+        with tempfile.TemporaryDirectory() as d:
+            self.fake_pad(d, 0, hid_name="Sony Interactive Entertainment Wireless Controller", usb=short)    # as in public dumps
+            self.fake_pad(d, 1)                                                                              # as measured on our pads
+            self.fake_pad(d, 2, usb=short)                                  # HID name does not belong to the product string
+            self.fake_pad(d, 3, hid_name="Sony Interactive Entertainment Wireless Controller")
+            self.fake_pad(d, 4, hid_name="Other Maker Wireless Controller", usb={**short, "manufacturer": "Other Maker"})
+            sysfs = os.path.join(d, "class", "hidraw")
+            macs = {f"/dev/hidraw{i}": f"AA:00:00:00:00:{i:02d}" for i in range(5)}
+            self.assertEqual(h.usb_pad_macs(sysfs, "/dev", macs.__getitem__), {"AA:00:00:00:00:00", "AA:00:00:00:00:01"})
+
+    def test_what_counts_as_an_existing_dualsense_pairing(self):
+        h = self.load_helper()
+        by_id = "[General]\nName=Something\n\n[DeviceID]\nSource=2\nVendor=1356\nProduct=3302\nVersion=256\n"
+        by_class = "[General]\nName=Wireless Controller\nClass=0x002508\n"
+        by_class_long = "[General]\nName=DualSense Wireless Controller\nClass=0x002508\n"
+        self.assertTrue(h.is_dualsense_pairing(by_id))
+        self.assertTrue(h.is_dualsense_pairing(by_class))
+        self.assertTrue(h.is_dualsense_pairing(by_class_long))
+        self.assertFalse(h.is_dualsense_pairing("[General]\nName=Some Keyboard\nClass=0x000540\n"))
+        self.assertFalse(h.is_dualsense_pairing("[General]\nName=Wireless Controller\nClass=0x000540\n"))   # right name, other class
+        self.assertFalse(h.is_dualsense_pairing("[DeviceID]\nVendor=1356\nProduct=9999\n"))                  # Sony, other product
+
+    def test_check_mode_writes_nothing_and_refuses_what_the_real_run_refuses(self):
+        r = self.run_helper(["--check", "AA:BB:CC:DD:EE:FF", "02:00:00:00:00:01"])        # no such pad on a cable
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(b"attached by USB", r.stderr)
+        self.assertNotEqual(self.run_helper(["--check", "x", "y"]).returncode, 0)
+        self.assertNotEqual(self.run_helper(["--check", "AA:BB:CC:DD:EE:FF"]).returncode, 0)
+        h = self.load_helper()
+        adapter, pad = "AA:BB:CC:DD:EE:FF", "11:22:33:44:55:66"
+        with tempfile.TemporaryDirectory() as base:
+            with self.assertRaises(SystemExit):                                           # unknown adapter
+                h.existing_pairing(base, adapter, pad)
+            os.mkdir(os.path.join(base, adapter))
+            self.assertIsNone(h.existing_pairing(base, adapter, pad))                     # nothing paired yet: fine, and still nothing created
+            self.assertFalse(os.path.exists(os.path.join(base, adapter, pad)))
 
     def test_usb_pad_macs_skips_a_node_that_cannot_be_read(self):
         h = self.load_helper()

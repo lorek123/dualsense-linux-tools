@@ -227,9 +227,34 @@ class PolkitRuleTest(unittest.TestCase):
 
     def test_odd_user_names_are_refused(self):
         from dualsense_linux_tools import setup_cmd
-        for bad in ('x"; evil(); "', "a b", "", "Root", "a\nb"):
+        for bad in ('x"; evil(); "', "a b", "", "a\nb", ".dot", "x" * 40):
             with self.assertRaises(SystemExit):
                 setup_cmd.polkit_rule(bad, "/h")
+
+    def test_common_user_names_are_accepted_and_embedded_safely(self):
+        from dualsense_linux_tools import setup_cmd
+        for good in ("first.last", "Root", "svc_user$", "a-b_c"):
+            self.assertIn(f'subject.user != {json.dumps(good)}', setup_cmd.polkit_rule(good, "/h"))
+
+    def test_an_odd_user_name_leaves_no_temp_file_behind(self):
+        import contextlib
+        import io
+        from dualsense_linux_tools import setup_cmd
+        if not os.path.isdir("/etc/polkit-1/rules.d"):
+            self.skipTest("no /etc/polkit-1/rules.d here")
+        with tempfile.TemporaryDirectory() as d:
+            old_dir, old_user = tempfile.tempdir, os.environ.get("USER")
+            tempfile.tempdir, os.environ["USER"] = d, "bad user"
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                    setup_cmd.polkit_rule_cmds("/h", [])
+            finally:
+                tempfile.tempdir = old_dir
+                if old_user is None:
+                    os.environ.pop("USER", None)
+                else:
+                    os.environ["USER"] = old_user
+            self.assertEqual(os.listdir(d), [])
 
 
 class PackagedInstallTest(unittest.TestCase):

@@ -2,6 +2,7 @@
 """Root helper: install the BlueZ pairing file for a DualSense, then restart bluetoothd.
 
 Run through pkexec. Usage: dualsense-pair-helper ADAPTER_MAC PAD_MAC < info
+       dualsense-pair-helper --check ADAPTER_MAC PAD_MAC      (every check, writes nothing: prints "ok")
 Deliberately narrow, because a polkit rule may approve it without a password:
 * it only writes <adapter>/<pad>/info under /var/lib/bluetooth, and only content that matches exactly what pair.py
   generates for a DualSense (no other sections or keys);
@@ -35,9 +36,12 @@ def read_pad_mac(node):
 
 
 # What the standard DualSense (054C:0CE6) shows over USB. The DualSense Edge (0DF2) is not accepted: it was never tested.
-HID_NAME = "Sony Interactive Entertainment DualSense Wireless Controller"      # the kernel joins the two USB strings below
-USB_ATTRS = {"idVendor": "054c", "idProduct": "0ce6", "manufacturer": "Sony Interactive Entertainment",
-             "product": "DualSense Wireless Controller"}
+# Two product strings exist in the field ("DualSense Wireless Controller" was measured on two pads here, "Wireless Controller" is
+# in public dumps of others); the kernel's HID name is "<manufacturer> <product>".
+MANUFACTURER = "Sony Interactive Entertainment"
+PRODUCTS = ("DualSense Wireless Controller", "Wireless Controller")
+HID_NAMES = tuple(f"{MANUFACTURER} {p}" for p in PRODUCTS)
+USB_IDS = {"idVendor": "054c", "idProduct": "0ce6"}
 
 
 def usb_device_dir(hid_dir):
@@ -54,16 +58,18 @@ def looks_like_dualsense(hid_dir):
     """Fixed facts of a DualSense on a cable: bus USB, name, vendor and product ids and the two USB strings."""
     with open(os.path.join(hid_dir, "uevent"), encoding="ascii", errors="replace") as f:
         uevent = f.read()
-    if not re.search(r"^HID_ID=0003:0000054C:00000CE6$", uevent, re.M) or not re.search(rf"^HID_NAME={HID_NAME}$", uevent, re.M):
+    name = re.search(r"^HID_NAME=(.*)$", uevent, re.M)
+    if not re.search(r"^HID_ID=0003:0000054C:00000CE6$", uevent, re.M) or not name or name.group(1) not in HID_NAMES:
         return False
     usb = usb_device_dir(hid_dir)
     if usb is None:
         return False
-    for attr, want in USB_ATTRS.items():
-        with open(os.path.join(usb, attr), encoding="utf-8", errors="replace") as f:
-            if f.read().strip() != want:
-                return False
-    return True
+
+    def attr(a):
+        with open(os.path.join(usb, a), encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    return (all(attr(a) == want for a, want in USB_IDS.items()) and attr("manufacturer") == MANUFACTURER
+            and attr("product") in PRODUCTS and f"{MANUFACTURER} {attr('product')}" == name.group(1))
 
 
 def usb_pad_macs(sysfs="/sys/class/hidraw", dev="/dev", read_mac=read_pad_mac):
@@ -82,7 +88,14 @@ def usb_pad_macs(sysfs="/sys/class/hidraw", dev="/dev", read_mac=read_pad_mac):
     return found
 
 
-PAIRED_AS_DUALSENSE = re.compile(r"^Name=DualSense Wireless Controller$", re.M)
+def is_dualsense_pairing(old):
+    """An existing BlueZ info file that belongs to a DualSense: it carries the Sony/DualSense device id (the DeviceID section
+    bluetoothd stores), or the DualSense's Bluetooth class together with one of its two names."""
+    if re.search(r"^Vendor=1356$", old, re.M) and re.search(r"^Product=3302$", old, re.M):
+        return True
+    return bool(re.search(r"^Class=0x002508$", old, re.M) and re.search(r"^Name=(DualSense )?Wireless Controller$", old, re.M))
+
+
 KEY = re.compile(r"^\[LinkKey\]\nKey=([0-9A-F]{32})\nType=(\d+)\n", re.M)
 
 
@@ -104,26 +117,36 @@ def with_alias(old, data):
     return re.sub(r"^(Name=[^\n]*\n)", lambda n: n.group(1) + m.group(0) + "\n", data, count=1, flags=re.M)
 
 
-def install(base, adapter, pad, data, restart):
-    """Write <base>/<adapter>/<pad>/info and call restart(); bluetoothd reads pairings only at start-up.
-    An unchanged pairing is not rewritten and bluetoothd is left alone (no restart, nobody disconnected).
-    If restart() fails the previous file is put back, so the file always matches what the running daemon has loaded."""
+def existing_pairing(base, adapter, pad):
+    """Refuse an unknown adapter, a symlink, or an existing pairing that is not a DualSense; return the old file's text or None."""
     adir = os.path.join(base, adapter)
     if not os.path.isdir(adir) or os.path.islink(adir):
         sys.exit("unknown Bluetooth adapter")
     pdir = os.path.join(adir, pad)
+    if os.path.islink(pdir):
+        sys.exit("refusing: symlink")
+    info = os.path.join(pdir, "info")
+    if not os.path.isfile(info) or os.path.islink(info):
+        return None
+    with open(info, encoding="utf-8", errors="replace") as f:
+        old = f.read()
+    if not is_dualsense_pairing(old):
+        sys.exit("refusing: that address is already paired as something other than a DualSense")
+    return old
+
+
+def install(base, adapter, pad, data, restart):
+    """Write <base>/<adapter>/<pad>/info and call restart(); bluetoothd reads pairings only at start-up.
+    An unchanged pairing is not rewritten and bluetoothd is left alone (no restart, nobody disconnected).
+    If restart() fails the previous file is put back, so the file always matches what the running daemon has loaded."""
+    old = existing_pairing(base, adapter, pad)
+    pdir = os.path.join(base, adapter, pad)
     os.makedirs(pdir, mode=0o700, exist_ok=True)
     if os.path.islink(pdir):
         sys.exit("refusing: symlink")
     info = os.path.join(pdir, "info")
-    old = None
-    if os.path.isfile(info) and not os.path.islink(info):
-        with open(info, encoding="utf-8", errors="replace") as f:
-            old = f.read()
-        if not PAIRED_AS_DUALSENSE.search(old):
-            sys.exit("refusing: that address is already paired as something other than a DualSense")
-        if same_pairing(old, data):
-            return "unchanged"
+    if old is not None and same_pairing(old, data):
+        return "unchanged"
     tmp = os.path.join(pdir, ".info.new")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -144,9 +167,17 @@ def install(base, adapter, pad, data, restart):
 
 
 def main():
-    if len(sys.argv) != 3 or not all(MAC.fullmatch(x) for x in sys.argv[1:]):
-        sys.exit("usage: dualsense-pair-helper ADAPTER_MAC PAD_MAC < info (MACs upper case)")
-    adapter, pad = sys.argv[1:]
+    check = sys.argv[1:2] == ["--check"]
+    args = sys.argv[2:] if check else sys.argv[1:]
+    if len(args) != 2 or not all(MAC.fullmatch(x) for x in args):
+        sys.exit("usage: dualsense-pair-helper [--check] ADAPTER_MAC PAD_MAC < info (MACs upper case)")
+    adapter, pad = args
+    if check:                                                  # every refusal the real run has, and no write
+        if pad not in usb_pad_macs():
+            sys.exit("refusing: no DualSense with that address is attached by USB")
+        existing_pairing(BASE, adapter, pad)
+        print("ok")
+        return
     data = sys.stdin.buffer.read(2048).decode("ascii", "strict")
     if not EXPECTED.fullmatch(data):
         sys.exit("refusing: content is not a DualSense pairing file")

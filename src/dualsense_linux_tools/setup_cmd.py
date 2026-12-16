@@ -174,14 +174,14 @@ def udev_rule_present(dirs=("/etc/udev/rules.d", "/usr/lib/udev/rules.d", "/lib/
 def polkit_rule(user, helper):
     """Approve the pairing helper for `user` without a password, also for processes outside a login session (the ds-power
     service). Safe only because the helper itself refuses anything but a DualSense that is attached by USB right now."""
-    if not re.fullmatch(r"[a-z_][a-z0-9_-]*\$?", user):
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9._-]{0,31}\$?", user):
         sys.exit(f"refusing to write a polkit rule for the odd user name {user!r}")
     # pkexec reports the REAL path of the program to polkit (checked: a call through a symlink matches a rule for the target), and
     # /usr/local is a symlink to /var/usrlocal on Fedora Atomic/Bazzite: name both, or the rule never matches there.
     programs = ", ".join(json.dumps(p) for p in sorted({helper, os.path.realpath(helper)}))
     return (f"// {RULE_MARK} (setup --system): the pairing helper may run for this user without a password.\n"
             "polkit.addRule(function(action, subject) {\n"
-            f'  if (subject.user != "{user}") return;\n'
+            f"  if (subject.user != {json.dumps(user)}) return;\n"
             f'  if (action.id == "org.freedesktop.policykit.exec" && [{programs}].indexOf(action.lookup("program")) >= 0)\n'
             "    return polkit.Result.YES;\n"
             "});\n")
@@ -205,9 +205,10 @@ def polkit_rule_cmds(helper, tmp):
         print("   no /etc/polkit-1/rules.d: no polkit rule written; pairing from the service will need a password it cannot ask for")
         return []
     user = os.environ.get("USER") or os.getlogin()
+    text = polkit_rule(user, helper)                 # refuses an odd user name before any file exists
     print(f"   polkit rule: the helper runs for {user} without a password (it only accepts a DualSense attached by USB)")
     with tempfile.NamedTemporaryFile("w", suffix=".rules", delete=False) as t:
-        t.write(polkit_rule(user, helper))
+        t.write(text)
     tmp.append(t.name)
     return [["install", "-m", "0644", "-o", "root", "-g", "root", t.name, "/etc/polkit-1/rules.d/49-dualsense-pair.rules"]]
 
