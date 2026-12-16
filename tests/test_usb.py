@@ -371,6 +371,24 @@ class MissingDualsensectlTest(unittest.TestCase):
         finally:
             os.environ["PATH"] = old
 
+    def test_ctl_kills_a_call_that_never_returns(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, "dualsensectl")
+            with open(exe, "w") as f:
+                f.write("#!/bin/sh\nsleep 61.37 &\nwait\n")
+            os.chmod(exe, 0o755)
+            old, old_t = os.environ["PATH"], DP.CTL_TIMEOUT
+            os.environ["PATH"], DP.CTL_TIMEOUT = d + ":" + old, 0.5
+            try:
+                t0 = time.monotonic()
+                self.assertEqual(DP.ctl("lightbar", "on", run=True), 124)
+                self.assertLess(time.monotonic() - t0, 5)
+            finally:
+                os.environ["PATH"], DP.CTL_TIMEOUT = old, old_t
+            time.sleep(0.3)
+            out = subprocess.run(["pgrep", "-f", "^sleep 61.37$"], capture_output=True, text=True).stdout
+            self.assertEqual(out.strip(), "")                  # the grandchild went with the group
+
     def test_session_closes_its_fd_when_the_watcher_raises(self):
         before = len(os.listdir("/proc/self/fd"))
         orig = DP.watch

@@ -386,6 +386,7 @@ def cable_mute_watch(a, mac, usbdir):
 
 
 AUTO_PAIR_TIMEOUT = 90
+CTL_TIMEOUT = 30.0                                          # seconds one dualsensectl call may take
 
 
 def auto_pair(a, mac, node):
@@ -424,10 +425,17 @@ def ctl(*args, run=True, mac=None):
     print("  $ dualsensectl", *dev, *args, flush=True)
     if run:
         try:
-            return subprocess.run(["dualsensectl", *dev, *args], check=False).returncode
+            p = subprocess.Popen(["dualsensectl", *dev, *args], start_new_session=True)
         except OSError as e:                         # not installed / not in this service's PATH: never kill the watcher
             print(f"  dualsensectl failed: {e}", flush=True)
             return 127
+        try:
+            return p.wait(CTL_TIMEOUT)
+        except subprocess.TimeoutExpired:            # e.g. a container wrapper stuck starting: do not freeze the watcher
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            print(f"  dualsensectl did not answer within {CTL_TIMEOUT:.0f}s: killed", flush=True)
+            return 124
     return 0
 
 
