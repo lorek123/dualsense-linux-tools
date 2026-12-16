@@ -11,11 +11,16 @@ Dry-run by default; pass --run to act. --off-after 0 disables power-off.
 """
 import argparse, ctypes, glob, os, select, signal, socket, subprocess, sys, threading, time
 
+from .paths import runtime_dir
+
 STICK = (2, 3, 4, 5)       # LX LY RX RY in the 0x31 report (byte 1 is a rolling counter)
 BUTTONS = (9, 10, 11)      # dpad/face, shoulders/sticks, PS/touchpad/mute
 TRIG = (6, 7)
-MUTE_STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ds-muted")   # per pad: ds-muted-<tag>, "1" when the mute LED is lit
-BUSY = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ds-busy")
+MUTE_STATE = os.path.join(runtime_dir(), "ds-muted")   # per pad: ds-muted-<tag>, "1" when the mute LED is lit
+BUSY = os.path.join(runtime_dir(), "ds-busy")
+
+
+NUMERIC_SETTINGS = ("dim_after", "off_after", "direct_max", "amp", "haptics_gain", "haptics_max", "speaker_volume")
 
 
 def load_config():
@@ -24,9 +29,16 @@ def load_config():
     try:
         with open(os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
                                "dualsense-linux-tools", "config.json")) as f:
-            return json.load(f)
+            cfg = json.load(f)
     except (OSError, ValueError):
         return {}
+    if not isinstance(cfg, dict):
+        return {}
+    for key in NUMERIC_SETTINGS:                              # a hand-edited value of the wrong type must not stop the service
+        v = cfg.get(key)
+        if key in cfg and (isinstance(v, bool) or not isinstance(v, (int, float))):
+            del cfg[key]
+    return cfg
 
 
 def bt_pads():
@@ -214,7 +226,15 @@ class HidDetached:
             if e.errno != 61:                                    # ENODATA: nothing was bound
                 os.close(self.fd)
                 raise
-        self.fcntl.ioctl(self.fd, USBDEVFS_CLAIMINTERFACE, bytearray(struct.pack("I", self.ifno)))
+        try:
+            self.fcntl.ioctl(self.fd, USBDEVFS_CLAIMINTERFACE, bytearray(struct.pack("I", self.ifno)))
+        except OSError:                                          # __exit__ never runs: give the interface back and close here
+            try:
+                self._ioctl(USBDEVFS_CONNECT)
+            except OSError:
+                pass
+            os.close(self.fd)
+            raise
         self.claimed = True
         return self
 
@@ -374,7 +394,8 @@ def cable_mute_watch(a, mac, usbdir):
                         muted = not muted
                         print(f"mute button (cable, {mac}): {'muted' if muted else 'unmuted'}", flush=True)
                         ctl("microphone-led", "on" if muted else "off", run=a.run, mac=mac)
-                        write_mute_state(mac, muted)
+                        if a.run:
+                            write_mute_state(mac, muted)
                         src = usb_mic_node(card)
                         if src is not None and a.run:
                             subprocess.run(["wpctl", "set-mute", str(src), "1" if muted else "0"], check=False)
@@ -515,8 +536,11 @@ def busy(max_age=5.0, mac=None):
 def saved_colour(mac=None):
     """[r, g, b, brightness] chosen in the GUI for this pad (else the old single colour), or None for the pad's own default."""
     cfg = load_config()
-    lb = (cfg.get("lightbars") or {}).get((mac or "").lower()) or cfg.get("lightbar")
-    return list(lb) if lb and len(lb) == 4 else None
+    boxes = cfg.get("lightbars")
+    lb = (boxes.get((mac or "").lower()) if isinstance(boxes, dict) else None) or cfg.get("lightbar")
+    if isinstance(lb, (list, tuple)) and len(lb) == 4 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in lb):
+        return list(lb)
+    return None                                               # a hand-edited config must not crash the service
 
 
 def apply_saved_colour(a, mac=None):

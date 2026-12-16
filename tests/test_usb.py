@@ -204,8 +204,8 @@ class UdevRuleTest(unittest.TestCase):
 class PolkitRuleTest(unittest.TestCase):
     def test_rule_is_for_one_user_and_one_helper_and_needs_no_session(self):
         from dualsense_linux_tools import setup_cmd
-        rule = setup_cmd.polkit_rule("lorek", "/usr/local/libexec/dualsense-pair-helper")
-        self.assertIn('subject.user != "lorek"', rule)
+        rule = setup_cmd.polkit_rule("alice", "/usr/local/libexec/dualsense-pair-helper")
+        self.assertIn('subject.user != "alice"', rule)
         self.assertIn('["/usr/local/libexec/dualsense-pair-helper"].indexOf(action.lookup("program")) >= 0', rule)
         self.assertIn('action.id == "org.freedesktop.policykit.exec"', rule)
         self.assertNotIn("local.dualsense.pair", rule)               # no own action any more: nothing but the helper is matched
@@ -221,7 +221,7 @@ class PolkitRuleTest(unittest.TestCase):
             open(os.path.join(real, "dualsense-pair-helper"), "w").close()
             os.symlink(os.path.join(d, "var", "usrlocal"), os.path.join(d, "local"))      # like /usr/local on Bazzite
             via_link = os.path.join(d, "local", "libexec", "dualsense-pair-helper")
-            rule = setup_cmd.polkit_rule("lorek", via_link)
+            rule = setup_cmd.polkit_rule("alice", via_link)
         self.assertIn(json.dumps(via_link), rule)
         self.assertIn(json.dumps(os.path.join(os.path.realpath(d), "var", "usrlocal", "libexec", "dualsense-pair-helper")), rule)
 
@@ -243,18 +243,40 @@ class PolkitRuleTest(unittest.TestCase):
         if not os.path.isdir("/etc/polkit-1/rules.d"):
             self.skipTest("no /etc/polkit-1/rules.d here")
         with tempfile.TemporaryDirectory() as d:
-            old_dir, old_user = tempfile.tempdir, os.environ.get("USER")
-            tempfile.tempdir, os.environ["USER"] = d, "bad user"
+            old_dir = tempfile.tempdir
+            tempfile.tempdir = d
             try:
-                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                with unittest.mock.patch.object(setup_cmd.pwd, "getpwuid", return_value=unittest.mock.Mock(pw_name="bad user")), \
+                        unittest.mock.patch.object(setup_cmd.os, "getuid", return_value=1000), \
+                        contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
                     setup_cmd.polkit_rule_cmds("/h", [])
             finally:
                 tempfile.tempdir = old_dir
-                if old_user is None:
-                    os.environ.pop("USER", None)
-                else:
-                    os.environ["USER"] = old_user
             self.assertEqual(os.listdir(d), [])
+
+    def test_rule_is_for_the_uid_not_for_USER(self):
+        import contextlib
+        import io
+        from dualsense_linux_tools import setup_cmd
+        if not os.path.isdir("/etc/polkit-1/rules.d"):
+            self.skipTest("no /etc/polkit-1/rules.d here")
+        tmp = []
+        try:
+            with unittest.mock.patch.dict(os.environ, {"USER": "somebody-else"}), \
+                    unittest.mock.patch.object(setup_cmd.pwd, "getpwuid", return_value=unittest.mock.Mock(pw_name="alice")), \
+                    unittest.mock.patch.object(setup_cmd.os, "getuid", return_value=1000), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                setup_cmd.polkit_rule_cmds("/h", tmp)
+            self.assertIn('"alice"', open(tmp[0]).read())
+            with unittest.mock.patch.dict(os.environ, {"SUDO_USER": "alice"}), \
+                    unittest.mock.patch.object(setup_cmd.pwd, "getpwuid", return_value=unittest.mock.Mock(pw_name="root")), \
+                    unittest.mock.patch.object(setup_cmd.os, "getuid", return_value=0), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                setup_cmd.polkit_rule_cmds("/h", tmp)
+            self.assertIn('"alice"', open(tmp[1]).read())     # under sudo: the person, not root
+        finally:
+            for t in tmp:
+                os.unlink(t)
 
 
 class PackagedInstallTest(unittest.TestCase):
@@ -305,7 +327,7 @@ class LegacyAndUninstallTest(unittest.TestCase):
     def test_uninstall_system_dry_run_needs_no_root_tool(self):
         import contextlib
         import io
-        ours = self.put("ours.rules", self.S.polkit_rule("lorek", "/usr/local/libexec/dualsense-pair-helper"))
+        ours = self.put("ours.rules", self.S.polkit_rule("alice", "/usr/local/libexec/dualsense-pair-helper"))
         old = self.S.RULE_FILE, self.S.HELPER, self.S.LEGACY_ACTION, self.S.shutil.which
         self.S.RULE_FILE, self.S.HELPER, self.S.LEGACY_ACTION = ours, os.path.join(self.tmp.name, "no-helper"), os.path.join(self.tmp.name, "no-action")
         self.S.shutil.which = lambda name: None                                      # neither pkexec nor sudo
@@ -322,7 +344,7 @@ class LegacyAndUninstallTest(unittest.TestCase):
     def test_uninstall_system_removes_only_our_rule(self):
         import contextlib
         import io
-        ours = self.put("ours.rules", self.S.polkit_rule("lorek", "/usr/local/libexec/dualsense-pair-helper"))
+        ours = self.put("ours.rules", self.S.polkit_rule("alice", "/usr/local/libexec/dualsense-pair-helper"))
         theirs = self.put("theirs.rules", "// my own rule\n")
         for path, expect_rm in ((ours, True), (theirs, False)):
             old = self.S.RULE_FILE, self.S.HELPER, self.S.LEGACY_ACTION
@@ -470,6 +492,59 @@ class MissingDualsensectlTest(unittest.TestCase):
         self.assertTrue(line.startswith("Environment=PATH=/home/u/.local/bin:/usr/local/sbin"), line)
         self.assertEqual(S.service_path(which=lambda n: "/usr/bin/dualsensectl"), "")
         self.assertEqual(S.service_path(which=lambda n: None), "")
+
+
+class RuntimeDirTest(unittest.TestCase):
+    def test_without_a_runtime_dir_state_goes_to_a_private_directory(self):
+        from dualsense_linux_tools import paths
+        import stat
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(os.environ, {}, clear=False), \
+                unittest.mock.patch.object(paths.tempfile, "gettempdir", return_value=tmp):
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+            d = paths.runtime_dir()
+            self.assertEqual(os.path.dirname(d), tmp)
+            self.assertEqual(stat.S_IMODE(os.stat(d).st_mode), 0o700)
+            self.assertEqual(paths.runtime_dir(), d)                       # the same one next time
+            os.environ["XDG_RUNTIME_DIR"] = "/run/user/1"
+            self.assertEqual(paths.runtime_dir(), "/run/user/1")
+
+    def test_a_directory_somebody_else_prepared_is_not_used(self):
+        from dualsense_linux_tools import paths
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(paths.tempfile, "gettempdir", return_value=tmp):
+            planted = os.path.join(tmp, f"dualsense-linux-tools-{os.getuid()}")
+            os.mkdir(planted)
+            os.chmod(planted, 0o777)                                       # group/world writable: not ours to trust
+            with unittest.mock.patch.dict(os.environ):
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+                d = paths.runtime_dir()
+            self.assertNotEqual(d, planted)
+            self.assertTrue(os.path.isdir(d))
+            os.rmdir(d)
+
+
+class HandEditedConfigTest(unittest.TestCase):
+    def config(self, text):
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "dualsense-linux-tools"))
+        with open(os.path.join(d, "dualsense-linux-tools", "config.json"), "w") as f:
+            f.write(text)
+        return d
+
+    def test_wrong_types_do_not_reach_the_service(self):
+        for text in ("[1]", "5", '{"dim_after": "soon", "off_after": true, "amp": null, "lightbars": 3, "lightbar": "red"}'):
+            with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.config(text)}):
+                cfg = DP.load_config()
+                self.assertIsInstance(cfg, dict)
+                for k in ("dim_after", "off_after", "amp"):
+                    self.assertNotIn(k, cfg)
+                self.assertIsNone(DP.saved_colour("aa:bb:cc:11:22:33"))        # no exception, the pad keeps its own colour
+
+    def test_a_good_value_is_kept(self):
+        with unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.config(
+                '{"dim_after": 30, "amp": 0.5, "lightbars": {"aa:bb:cc:11:22:33": [1, 2, 3, 4]}}')}):
+            cfg = DP.load_config()
+            self.assertEqual((cfg["dim_after"], cfg["amp"]), (30, 0.5))
+            self.assertEqual(DP.saved_colour("aa:bb:cc:11:22:33"), [1, 2, 3, 4])
 
 
 class InstallersPointAtRealFilesTest(unittest.TestCase):

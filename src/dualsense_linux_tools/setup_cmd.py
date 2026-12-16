@@ -8,6 +8,7 @@ import ctypes.util
 import importlib.util
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -204,7 +205,9 @@ def polkit_rule_cmds(helper, tmp):
     if not os.path.isdir("/etc/polkit-1/rules.d"):
         print("   no /etc/polkit-1/rules.d: no polkit rule written; pairing from the service will need a password it cannot ask for")
         return []
-    user = os.environ.get("USER") or os.getlogin()
+    user = pwd.getpwuid(os.getuid()).pw_name           # the account that runs the services, not $USER (stale under su)
+    if os.getuid() == 0 and os.environ.get("SUDO_USER"):
+        user = os.environ["SUDO_USER"]                   # `sudo dualsense-linux-tools setup --system`: the rule is for the person
     text = polkit_rule(user, helper)                 # refuses an odd user name before any file exists
     print(f"   polkit rule: the helper runs for {user} without a password (it only accepts a DualSense attached by USB)")
     with tempfile.NamedTemporaryFile("w", suffix=".rules", delete=False) as t:

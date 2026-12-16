@@ -15,11 +15,12 @@ import numpy as np
 from scipy.signal import resample_poly
 
 from . import bt_speaker_test as T
+from .paths import runtime_dir
 
 
 def touch_busy():
     """Tell ds_power.py the controller is in use (it treats this as activity)."""
-    p = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ds-busy")
+    p = os.path.join(runtime_dir(), "ds-busy")
     open(p, "a").close()
     os.utime(p)
 

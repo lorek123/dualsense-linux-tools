@@ -31,6 +31,35 @@ class MarkerTest(unittest.TestCase):
             self.assertFalse(pair.marker_get("CC:CC:CC:CC:CC:CC", "BB:BB:BB:BB:BB:BB"))
 
 
+class MarkerRobustnessTest(unittest.TestCase):
+    def test_a_marker_file_of_the_wrong_shape_is_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["XDG_STATE_HOME"] = d
+            os.environ.pop("SUDO_USER", None)
+            os.environ.pop("SUDO_UID", None)
+            pair = load("pair", "pair.py")
+            for text in ("5", "null", '"x"', "[1, 2]"):
+                os.makedirs(os.path.dirname(pair.marker_path()), exist_ok=True)
+                with open(pair.marker_path(), "w") as f:
+                    f.write(text)
+                self.assertFalse(pair.marker_get("AA:AA:AA:AA:AA:AA", "BB:BB:BB:BB:BB:BB"), text)
+                pair.marker_set("AA:AA:AA:AA:AA:AA", "BB:BB:BB:BB:BB:BB")           # replaces it, no TypeError
+                self.assertTrue(pair.marker_get("AA:AA:AA:AA:AA:AA", "BB:BB:BB:BB:BB:BB"), text)
+
+    def test_bluetoothctl_that_hangs_or_is_missing_gives_no_output(self):
+        pair = load("pair", "pair.py")
+        orig = pair.subprocess.run
+        try:
+            for exc in (subprocess.TimeoutExpired("bluetoothctl", 20), FileNotFoundError()):
+                pair.subprocess.run = lambda *a, e=exc, **k: (_ for _ in ()).throw(e)
+                self.assertEqual(pair.btctl("list"), "")
+                self.assertFalse(pair.bluez_paired("AA:AA:AA:AA:AA:AA"))
+                with self.assertRaises(SystemExit):
+                    pair.adapter_addr()
+        finally:
+            pair.subprocess.run = orig
+
+
 class PairFilesTest(unittest.TestCase):
     def setUp(self):
         self.pair = load("pair_mod", "pair.py")

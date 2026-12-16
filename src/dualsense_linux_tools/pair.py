@@ -63,8 +63,16 @@ def mac(b):  # little-endian wire bytes -> printable
     return ":".join(f"{x:02X}" for x in reversed(b))
 
 
+def btctl(*args):
+    """Output of `bluetoothctl ...`, or "" when it fails or hangs (bluetoothd down): a manual run must not hang."""
+    try:
+        return subprocess.run(["bluetoothctl", *args], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def adapter_addr():
-    out = subprocess.run(["bluetoothctl", "list"], capture_output=True, text=True).stdout
+    out = btctl("list")
     for line in out.splitlines():
         if line.startswith("Controller") and len(line.split()) > 1 and MAC.fullmatch(line.split()[1].upper()):
             return line.split()[1].upper()
@@ -123,16 +131,21 @@ def marker_path():
 
 def marker_get(pad, adapter):
     try:
-        return f"{pad}|{adapter}" in json.load(open(marker_path()))
+        with open(marker_path()) as f:
+            d = json.load(f)
     except (OSError, ValueError):
         return False
+    return isinstance(d, (dict, list)) and f"{pad}|{adapter}" in d
 
 
 def marker_set(pad, adapter):
     p = marker_path()
     try:
-        d = json.load(open(p))
+        with open(p) as f:
+            d = json.load(f)
     except (OSError, ValueError):
+        d = {}
+    if not isinstance(d, dict):
         d = {}
     d[f"{pad}|{adapter}"] = int(time.time())
     write_private(p, json.dumps(d))
@@ -154,8 +167,7 @@ def check_root_step(helper, adapter, pad):
 
 
 def bluez_paired(pad):
-    out = subprocess.run(["bluetoothctl", "info", pad], capture_output=True, text=True).stdout
-    return "Paired: yes" in out
+    return "Paired: yes" in btctl("info", pad)
 
 
 def main():
@@ -223,6 +235,9 @@ def main():
     verify[0] = 0x09
     fcntl.ioctl(fd, ioc(20, 0x07), verify)
     print(f"written. report 0x09 now reports host {mac(verify[10:16])}")
+    if mac(verify[10:16]) != adapter:
+        sys.exit(f"the pad does not report {adapter} as its host after the write: not installing the BlueZ pairing "
+                 "(nothing was staged). Unplug the pad and try again.")
 
     staged_dir = os.path.join(state_dir(), "staged")
     os.makedirs(staged_dir, mode=0o700, exist_ok=True)

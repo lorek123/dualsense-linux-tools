@@ -23,18 +23,12 @@ OUT_FRAMES = 960
 ZERO2 = np.zeros((BLOCK, 2))                  # stand-in for an unconverted silent block
 WAKE = threading.Event()                    # set by the stereo reader for every block: the idle loop sleeps on it instead of polling
 INTERVAL = BLOCK / 48000.0                # 21.333 ms
-BUSY = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ds-busy")   # tells ds_power not to idle us off
+BUSY = DP.BUSY   # tells ds_power not to idle us off
 
 
 def load_config():
     """GUI-edited settings: ~/.config/dualsense-linux-tools/config.json (command-line flags still override)."""
-    import json
-    try:
-        with open(os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
-                               "dualsense-linux-tools", "config.json")) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
+    return DP.load_config()
 
 
 SINK = "dualsense_bt"
@@ -277,6 +271,20 @@ def to_float(x):
 
 
 def reader_pw(q, target, stop, nch=2):
+    """Capture the sink. The stereo reader ends the run when pw-cat ends; the 4-channel (direct haptics) reader is
+    restarted, so one dying pw-cat does not silence the haptics until the whole stream restarts."""
+    while True:
+        try:
+            read_pw_once(q, target, stop, nch)
+        except OSError as e:
+            if nch == 2:
+                raise
+            print(f"  4-channel reader: {e}", flush=True)
+        if nch == 2 or stop.wait(2.0):
+            return
+
+
+def read_pw_once(q, target, stop, nch):
     cmd = ["pw-cat", "--record", "--raw", "--format", "s16", "--rate", "48000", "--channels", str(nch),
            "--latency", "20ms", "-P", "stream.capture.sink=true"] + (["--target", target] if target else []) + ["-"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
