@@ -586,6 +586,8 @@ class InstallersPointAtRealFilesTest(unittest.TestCase):
     def test_checkout_service_commands_start(self):
         from dualsense_linux_tools import setup_cmd
         for sub in ("power", "stream", "gui"):
+            if sub == "gui" and importlib.util.find_spec("gi") is None:
+                continue                                       # the settings app needs the distribution's GTK bindings
             cmd = setup_cmd.launcher(sub).split()          # env PYTHONPATH=... python -m dualsense_linux_tools <sub>
             r = subprocess.run(cmd + ["--help"], capture_output=True, text=True, timeout=60,
                                env={**os.environ, "DISPLAY": "", "WAYLAND_DISPLAY": ""})
