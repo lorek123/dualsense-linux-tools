@@ -99,7 +99,7 @@ python3 -m unittest discover -s tests      # hardware-free tests
 uvx ruff check . ; uvx --from shellcheck-py shellcheck -x install.sh
 pre-commit install                          # ruff, shellcheck, codespell, gitleaks on every commit
 ```
-CI (GitHub Actions) runs ruff, shellcheck, actionlint, `udevadm verify`, codespell, gitleaks, the tests and a wheel build. `speechtest/` is a TTS -> speaker -> mic -> STT harness used to measure audio quality; it needs its own venv and models, which are not in the repo.
+CI (GitHub Actions) runs ruff, shellcheck, actionlint, `udevadm verify`, codespell, gitleaks, the tests and a wheel build.
 
 ## License
 MIT (see `LICENSE`). The kernel patch in `kernel/` is GPL-2.0-only (see `kernel/LICENSE`).

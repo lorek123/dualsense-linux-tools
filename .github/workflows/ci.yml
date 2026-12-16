@@ -15,11 +15,10 @@ jobs:
         uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # 2.0.0
         with:
           scandir: .
-          ignore_paths: speechtest
       - name: actionlint (workflow files)
         uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2
       - name: Python syntax (py_compile, isolated mode)
-        run: python3 -I -m compileall -q src tests ./*.py speechtest/*.py
+        run: python3 -I -m compileall -q src tests
       - name: Shell syntax
         run: bash -n install.sh
       - name: udev rules

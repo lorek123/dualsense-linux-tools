@@ -1,10 +1,5 @@
 __pycache__/
 *.pyc
-# test harness environment and downloaded models (large; recreate with speechtest/pipeline.py)
-speechtest/.venv/
-speechtest/models/
-speechtest/corpus/
-speechtest/out*
 # personal / secret
 backup-*.json
 staged/
