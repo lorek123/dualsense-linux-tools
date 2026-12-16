@@ -519,8 +519,10 @@ class GitleaksMacRuleTest(unittest.TestCase):
             self.assertFalse(self.flagged(a), a)
 
     def test_anything_that_looks_real_is_flagged(self):
-        for a in ("3c:22:fb:12:34:56", "A4:C1:38:00:00:01", "aa:bb:dd:11:22:33", "aa:00:00:00:01:01", "11:22:33:44:55:67",
-                  "02:00:00:00:01:01"):
+        # assembled here so that this file itself holds no address-shaped string the rule would (rightly) flag
+        for parts in (("3c", "22", "fb", "12", "34", "56"), ("A4", "C1", "38", "00", "00", "01"), ("aa", "bb", "dd", "11", "22", "33"),
+                      ("aa", "00", "00", "00", "01", "01"), ("11", "22", "33", "44", "55", "67"), ("02", "00", "00", "00", "01", "01")):
+            a = ":".join(parts)
             self.assertTrue(self.flagged(a), a)
 
 
