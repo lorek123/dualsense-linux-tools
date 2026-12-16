@@ -486,7 +486,10 @@ def main():
 
 
 def run_session(a, dev, mac):
-    session(a, dev, mac)
+    try:
+        session(a, dev, mac)
+    except OSError as e:                                     # e.g. the node's ACL is not set yet right after the pad connects
+        print(f"cannot open {dev} yet ({e.strerror}), retrying", flush=True)
     time.sleep(3)                                            # do not restart the watcher in a tight loop
 
 

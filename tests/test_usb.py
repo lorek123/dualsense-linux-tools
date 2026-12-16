@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
@@ -381,6 +382,15 @@ class MissingDualsensectlTest(unittest.TestCase):
         finally:
             DP.watch = orig
         self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
+    def test_run_session_reports_an_unopenable_node_in_one_line(self):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), unittest.mock.patch.object(DP.time, "sleep"):
+            DP.run_session(None, "/dev/does-not-exist", "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(buf.getvalue().count("\n"), 1)
+        self.assertIn("cannot open /dev/does-not-exist yet", buf.getvalue())
 
     def test_restart_delay_grows_and_resets(self):
         from dualsense_linux_tools import ds_stream as DS
