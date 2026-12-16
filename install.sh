@@ -37,10 +37,6 @@ SUDO="$(command -v pkexec || command -v sudo || true)"
 [ $APPLY = 1 ] && echo "== APPLYING changes ==" || echo "== DRY RUN: nothing is changed (add --apply) =="
 
 run() { echo "  \$ $*"; if [ $APPLY = 1 ]; then "$@"; fi; }
-put() {   # put FILE < content
-  echo "  write $1"
-  if [ $APPLY = 1 ]; then mkdir -p "$(dirname "$1")"; cat > "$1"; else cat > /dev/null; fi
-}
 have_session() {   # a user manager exists AND it reads units from the folder we write to (a sandbox XDG dir must not touch real services)
   [ -n "${XDG_RUNTIME_DIR:-}" ] && systemctl --user show-environment >/dev/null 2>&1 &&
     [ -n "$(systemctl --user show -p UnitPath --value 2>/dev/null | tr ' ' '\n' | grep -x "$UNITS" || true)" ]
@@ -112,7 +108,7 @@ if [ $SYSTEM = 1 ]; then
     run $SUDO install -m 0644 "$DIR/src/dualsense_linux_tools/data/70-dualsense.rules" /etc/udev/rules.d/70-dualsense.rules
     run $SUDO udevadm control --reload
     run $SUDO udevadm trigger --subsystem-match=hidraw
-    echo "-- pairing helper (lets pair.py --install / auto-pair install the BlueZ pairing without a password prompt)"
+    echo "-- pairing helper (lets "pair --install" and auto-pair install the BlueZ pairing without a password prompt)"
     run $SUDO install -D -m 0755 -o root -g root "$DIR/src/dualsense_linux_tools/data/dualsense-pair-helper" "$HELPER"
   fi
   if [ -d /etc/polkit-1/rules.d ]; then   # approve the helper for this user, also for the ds-power service (it has no login session)
@@ -131,88 +127,11 @@ elif [ ! -e /etc/udev/rules.d/70-dualsense.rules ]; then
   echo "-- note: no udev rule installed; hidraw needs root without it. Re-run with --system."
 fi
 
-# ------------------------------------------------------------------ files
-echo "-- user services"
-put "$UNITS/ds-power.service" <<EOF
-[Unit]
-Description=DualSense idle power saving and mute-button LED
-
-[Service]
-ExecStart=$PY -I $DIR/ds_power.py --run
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-EOF
-put "$UNITS/ds-stream.service" <<EOF
-[Unit]
-Description=Stream audio played to the DualSense outputs to the pad's speaker and haptics
-
-[Service]
-ExecStart=$PY -I $DIR/ds_stream.py --send --wait --sink --sink4 --all
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-EOF
-
-echo "-- PipeWire outputs: one per connected pad, created at runtime by ds_stream (older versions wrote fixed files)"
-for f in "$PWCONF/51-dualsense-bt-sink.conf" "$PWCONF/52-dualsense-bt-4ch-sink.conf"; do
-  [ -e "$f" ] && run rm -f "$f"
-done
-
-echo "-- app launcher and default settings"
-entry() {
-  cat <<EOF
-[Desktop Entry]
-Type=Application
-Name=DualSense Control
-Comment=DualSense controller settings
-Exec=$PY $DIR/ds_gui.py$1
-Icon=input-gaming-symbolic
-Categories=Settings;HardwareSettings;GTK;
-Terminal=false
-StartupWMClass=local.dualsense.Control
-X-GNOME-UsesNotifications=true
-EOF
-}
-entry "" | put "$DATA/applications/local.dualsense.Control.desktop"
-[ $AUTOSTART = 1 ] && entry " --hidden" | put "$CONF/autostart/dualsense-control.desktop"
-if [ -e "$APPCONF/config.json" ]; then
-  echo "  keep existing $APPCONF/config.json"
-else
-  put "$APPCONF/config.json" <<'EOF'
-{
- "dim_after": 60,
- "off_after": 600,
- "haptics_max": 25,
- "haptics_gain": 3.0,
- "direct_max": 50,
- "amp": 0.9,
- "headphone": false
-}
-EOF
-fi
-
-# ------------------------------------------------------------------ services
-if [ $SERVICES = 1 ]; then
-  echo "-- enable services"
-  if have_session; then
-    run systemctl --user daemon-reload
-    run systemctl --user enable --now ds-power.service ds-stream.service
-  else
-    echo "  no systemd user session here: run 'systemctl --user enable --now ds-power ds-stream' after login"
-  fi
-fi
-
-cat <<EOF
-
-Done. Next steps:
-  * Pair a controller to this PC: python3 $DIR/pair.py (dry run) then --apply, with the pad on USB.
-  * Open "DualSense Control" from the app grid, or: python3 $DIR/ds_gui.py
-  * Pick "DualSense <address>" or "DualSense <address> haptics 4ch" as an audio output (one pair per connected pad).
-  * Speaker route and volume: dualsensectl speaker internal; dualsensectl volume 200 (a plugged headset mutes the speaker).
-EOF
-[ $APPLY = 1 ] || echo "(dry run only: run ./install.sh --apply to do it)"
+# ------------------------------------------------------------------ services, launcher, config
+# `setup` writes the user services, the launcher and the default settings (the same code the packaged install uses).
+echo "-- services, launcher, config (setup)"
+args=(setup --ignore-missing)    # the dependency check above already ran
+[ $APPLY = 1 ] && args+=(--apply)
+[ $AUTOSTART = 1 ] && args+=(--autostart)
+[ $SERVICES = 0 ] && args+=(--no-services)
+PYTHONPATH="$DIR/src" "$PY" -m dualsense_linux_tools "${args[@]}"

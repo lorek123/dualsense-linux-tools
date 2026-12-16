@@ -5,7 +5,7 @@
 #   ./install-user.sh                  dry run: shows what would be created
 #   ./install-user.sh --apply          venv + numpy/scipy + this package, dualsensectl (built in a distrobox), user services
 #   ./install-user.sh --apply --system --autostart
-#   ./install-user.sh --uninstall --apply
+#   ./install-user.sh --uninstall --apply [--system]   (with --system: also remove the root helper and your polkit rule)
 #
 # Options: --system     also run `setup --system` (udev rule + pairing helper + polkit rule; asks for root once)
 #          --autostart  start the settings app in the tray at login
@@ -43,9 +43,14 @@ run() { echo "  \$ $*"; if [ $APPLY = 1 ]; then "$@"; fi; }
 if [ $UNINSTALL = 1 ]; then
   un=(setup --uninstall)
   [ $APPLY = 1 ] && un+=(--apply)
+  [ $SYSTEM = 1 ] && un+=(--system)     # removes the root helper and your polkit rule too (one password prompt)
   if [ -x "$CLI" ]; then run env PATH="$BIN:$PATH" "$CLI" "${un[@]}"; fi
   if [ -d "$VENV" ]; then run rm -r "$VENV"; fi
-  echo "Left in place (remove yourself if wanted): the $BOX container ('distrobox rm $BOX'), $BIN/dualsensectl, the pairing helper, BlueZ pairings."
+  echo "Left in place (remove yourself if wanted): the $BOX container ('distrobox rm $BOX'), $BIN/dualsensectl, BlueZ pairings."
+  if [ $SYSTEM = 0 ] && { [ -e /usr/local/libexec/dualsense-pair-helper ] || [ -e /etc/polkit-1/rules.d/49-dualsense-pair.rules ]; }; then
+    echo "The root helper and your passwordless polkit rule are still installed. Remove them: re-run with --uninstall --system --apply (before the venv is gone), or as root:"
+    echo "  rm -f /usr/local/libexec/dualsense-pair-helper /etc/polkit-1/rules.d/49-dualsense-pair.rules"
+  fi
   exit 0
 fi
 

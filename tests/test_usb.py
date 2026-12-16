@@ -472,5 +472,26 @@ class MissingDualsensectlTest(unittest.TestCase):
         self.assertEqual(S.service_path(which=lambda n: None), "")
 
 
+class InstallersPointAtRealFilesTest(unittest.TestCase):
+    """install.sh once wrote services for scripts that had been deleted: every file and command it starts must exist."""
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def test_scripts_start_no_missing_python_file(self):
+        import re
+        for name in ("install.sh", "install-user.sh"):
+            with open(os.path.join(self.ROOT, name)) as fh:
+                text = fh.read()
+            for f in re.findall(r"\$DIR/([\w.-]+\.py)", text):          # a file next to the installer
+                self.assertTrue(os.path.exists(os.path.join(self.ROOT, f)), f"{name} starts $DIR/{f}, which does not exist")
+
+    def test_checkout_service_commands_start(self):
+        from dualsense_linux_tools import setup_cmd
+        for sub in ("power", "stream", "gui"):
+            cmd = setup_cmd.launcher(sub).split()          # env PYTHONPATH=... python -m dualsense_linux_tools <sub>
+            r = subprocess.run(cmd + ["--help"], capture_output=True, text=True, timeout=60,
+                               env={**os.environ, "DISPLAY": "", "WAYLAND_DISPLAY": ""})
+            self.assertEqual(r.returncode, 0, f"{sub}: {r.stderr[-300:]}")
+
+
 if __name__ == "__main__":
     unittest.main()
