@@ -84,8 +84,22 @@ else
     meson setup \$src/b \$src/dualsensectl -Dprefix=/usr/local >/dev/null
     ninja -C \$src/b
     sudo meson install -C \$src/b >/dev/null
-    distrobox-export --bin /usr/local/bin/dualsensectl --export-path '$BIN'
     rm -r \$src"
+  # Run the binary on the host: a distrobox wrapper has to start the container for the services, and that start
+  # can hang (two calls at once, or the container dying with the service that started it). The wrapper stays the fallback
+  # for a host without hidapi.
+  if [ $APPLY = 1 ]; then
+    distrobox enter "$BOX" -- cat /usr/local/bin/dualsensectl > "$BIN/dualsensectl.new"
+    chmod 0755 "$BIN/dualsensectl.new"
+    if "$BIN/dualsensectl.new" --version >/dev/null 2>&1; then
+      mv "$BIN/dualsensectl.new" "$BIN/dualsensectl"
+      echo "  dualsensectl runs on the host: $BIN/dualsensectl"
+    else
+      rm "$BIN/dualsensectl.new"
+      echo "  the host lacks a library dualsensectl needs: using the container wrapper (slower, can hang at start)"
+      distrobox enter "$BOX" -- distrobox-export --bin /usr/local/bin/dualsensectl --export-path "$BIN"
+    fi
+  fi
 fi
 
 echo "-- services, launcher, config (setup)"
