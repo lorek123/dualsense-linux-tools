@@ -16,7 +16,7 @@ jobs:
       - name: build wheel, sdist and .deb
         run: |
           python3 -m venv /tmp/venv
-          /tmp/venv/bin/pip install -q build
+          /tmp/venv/bin/pip install -q build==1.6.1
           /tmp/venv/bin/python -m build --outdir dist .
           packaging/deb/build.sh dist
           (cd dist && sha256sum -- * > SHA256SUMS)

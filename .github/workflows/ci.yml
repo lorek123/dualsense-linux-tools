@@ -24,7 +24,7 @@ jobs:
       - name: udev rules
         run: udevadm verify src/dualsense_linux_tools/data/70-dualsense.rules
       - name: codespell
-        run: pipx run codespell
+        run: pipx run codespell==2.4.3
   secrets:
     runs-on: ubuntu-latest
     steps:
@@ -32,7 +32,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: gitleaks (whole history; the action fails on a root commit, so run the CLI image directly)
-        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.3 detect --source /repo --redact -v
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.24.3@sha256:e1b35e12a8c6fa8901f060459cfb6b2fc4c484d3afbe3b029733a3bbfab07055 detect --source /repo --redact -v
   test:
     runs-on: ubuntu-latest
     steps:
@@ -49,7 +49,7 @@ jobs:
       - name: build the wheel and smoke-test it in a clean venv
         run: |
           python3 -m venv /tmp/venv
-          /tmp/venv/bin/pip install -q build
+          /tmp/venv/bin/pip install -q build==1.6.1
           /tmp/venv/bin/python -m build --wheel --outdir /tmp/dist .
           python3 -m venv /tmp/clean
           /tmp/clean/bin/pip install -q /tmp/dist/*.whl

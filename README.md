@@ -25,6 +25,7 @@ Bluetooth speaker and haptics, LED/trigger control and PipeWire sinks already ex
 **Ubuntu / Debian: the .deb from the [latest release](https://github.com/lorek123/dualsense-linux-tools/releases/latest):**
 ```
 sudo apt install ./dualsense-linux-tools_*_all.deb    # pulls in numpy, scipy, dualsensectl, PipeWire tools, BlueZ; GTK 4 + libadwaita are recommended
+# needs a release that has the `pkexec` and `dualsensectl` packages (Ubuntu 26.04 does); on older ones use pipx and build dualsensectl yourself
 ```
 It installs the udev rule, the pairing helper (`/usr/libexec`; it asks for the administrator's password) and both user services (enabled for every user; they start at your next login, or run `systemctl --user start ds-power ds-stream`). `apt remove dualsense-linux-tools` takes it all out again; your settings in `~/.config/dualsense-linux-tools` stay. Build it yourself with `packaging/deb/build.sh`. Pairing by hand asks for that password. **Automatic pairing from the background service is opt-in**: the service cannot answer a password prompt, so run `dualsense-linux-tools setup --system --apply` once as your user. It detects the packaged helper and adds only a polkit rule for you, with a single password prompt; `setup --uninstall --system --apply` takes the rule away again, and `apt remove` deletes it if it carries our marker. The helper still refuses anything but a DualSense attached by USB.
 

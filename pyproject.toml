@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,10 +7,16 @@ name = "dualsense-linux-tools"
 version = "0.2.3"
 description = "DualSense on Linux: PS5-style USB pairing, Bluetooth audio and haptics, power saving, settings app"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "lorek123" }]
 requires-python = ">=3.10"
 dependencies = ["numpy", "scipy"]
 classifiers = ["Operating System :: POSIX :: Linux", "Topic :: System :: Hardware"]
+
+[project.urls]
+Homepage = "https://github.com/lorek123/dualsense-linux-tools"
+Issues = "https://github.com/lorek123/dualsense-linux-tools/issues"
 
 [project.optional-dependencies]
 gui = ["PyGObject"]   # needs GTK 4 + libadwaita from the distribution; with pipx use --system-site-packages instead
