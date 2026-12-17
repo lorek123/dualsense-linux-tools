@@ -92,7 +92,7 @@ cable-prefer switch and the unplug/PS reconnect round trip; the GUI test tone; t
 * **Steam** (Steam Input overwriting output reports over Bluetooth) is untested: Steam is not installed here.
 * No real game, Proton title or native-controller app was tested against the outputs or against the "wired disguise"
   question. ds5bridge was **not** tried (it needs a root service and `vhci_hcd`).
-* Our own draft kernel patch was never loaded (Secure Boot is on here) and was dropped on 2026-12-17: the same fix was already posted to linux-input ("HID: playstation: ignore DualSense Bluetooth microphone reports", v1 26 Oct, v2 25 Nov 2026; also an RFC from 13 Nov). A hand port of v2 was later loaded on the bc250 and worked (docs/PROTOCOL.md section 8).
+* Our own draft kernel patch was never loaded (Secure Boot is on here) and was dropped on 2026-12-17: the same fix was already posted to linux-input ("HID: playstation: ignore DualSense Bluetooth microphone reports", v1 26 Oct, v2 25 Nov 2026; also an RFC from 13 Nov). A hand port of v2 was later loaded on the bc250 and worked, and so did a one-line rate-limit change on top, also on a `for-next` kernel in a VM (docs/PROTOCOL.md section 8).
 * Nothing was sent upstream (kernel, BlueZ, dualsensectl, Steam).
 * No Linux tool for firmware updates exists; none was written.
 

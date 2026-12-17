@@ -227,9 +227,25 @@ HID `for-next` tree and had no replies in a lore search on 2026-12-17. We droppe
 | button events | 1200 (13 codes) | 0 | 0 |
 | axis events | 12430 (8 codes) | 2921 (codes 0 and 4) | 3317 (codes 0 and 4) |
 
-The remaining axis events are also there with the mic off, so they are noise of the pad itself, not mic data. No
-"Unknown tag" or CRC messages appeared in the kernel log. Not tested: other firmware, USB, the Edge, runs longer than 10 s,
-the touchpad event node.
+The remaining axis events are also there with the mic off, so they are noise of the pad itself, not mic data (their size
+varied between runs, about 3000 on two axes and about 100 on one axis). No "Unknown tag" or CRC messages appeared in the
+kernel log. Not tested: other firmware, USB, the Edge, runs longer than 10 s, the touchpad event node.
+
+**Other modes (white pad, 2026-12-17).** Tag survey with only tags 1 and 2 in idle (30 s), mic modes `chat`/`asr`/`both`
+(10 s each), buttons/sticks/touchpad/mute button (40 s), Bluetooth speaker tone and haptics burst, and a headset in the
+jack. The sequence nibble (high nibble of byte 1) went up by exactly 1 on every report, with no gaps. The status bytes
+carry the jack state over Bluetooth too (`status[1]` bit 0 headphone, bit 1 mic, bit 2 mic mute); the driver reads them
+only on USB.
+
+**Unknown tags and log flooding.** The patch logs `Unknown tag` with `hid_err` on every report with another tag. A virtual
+Bluetooth DualSense (`uhid`) fed 1000 frames with tag 3 wrote 1000 lines with v2 as posted. With `hid_err_ratelimited`
+and `%u` (a one-line change) the same burst wrote 7 lines (10 per rate-limit window) on a hid.git `for-next` kernel
+(7.4.0-rc4, commit `05d8c8475`) booted in QEMU, together with: stock `for-next` turned 200 mic-like frames into 2712 and the
+1000-frame burst into 13489 phantom events; both patched kernels gave 0. `checkpatch.pl --strict` is clean on that
+change. The `for-next` driver with the fix was also run as an out-of-tree module on 7.3.9 against the real white pad
+(two allocator helpers stubbed): 0 button events and only the pad's own axis noise with the mic stream on. Not verified
+with that module: lightbar, rumble, battery and touchpad use. A reply with these results was drafted for the thread; it
+had not been sent when this was written.
 
 ---
 
