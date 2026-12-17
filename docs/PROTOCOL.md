@@ -201,9 +201,9 @@ The kernel driver exposes them as a separate "Motion Sensors" input device (whic
 kernel 7.0.0-44 showed `ABS_X/Y/RX/RY` sweeping 0..255 and ~250 events on every button. Counts in a 4 s capture:
 2743 state reports (type 1) and 400 mic frames (type 2), perfectly separated by the nibble.
 
-Draft fix: `kernel/hid-playstation-ignore-bt-audio.patch` (return 0 when the type nibble is 2). It compiles against the
-7.0.0-44 headers; it was **never loaded or run** and needs a Signed-off-by before sending. Only CachyOS kernels are
-reported to carry a fix.
+Fix: not ours. The same check (ignore type 2) was posted to linux-input as "HID: playstation: ignore DualSense Bluetooth
+microphone reports" (v1 26 Oct, v2 25 Nov 2026, plus an RFC on 13 Nov); it was not in the HID `for-next` tree on 2026-12-17.
+We dropped our own draft patch and did not test theirs. Only CachyOS kernels were reported to carry a fix.
 
 ---
 

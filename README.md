@@ -8,7 +8,7 @@ Plug a DualSense into a Linux PC, run one command, unplug it and press PS: it co
 
 ## What is new here
 - **PS5-style USB pairing for Linux.** The pad's pairing reports (0x09 read, 0x0A write: host address plus a 16-byte link key, documented by [others](https://gist.github.com/dogtopus/894da226d73afb3bdd195df41b3a26aa)) are written over USB, and the matching BlueZ pairing file is installed, which BlueZ has no API for. An optional root helper makes that passwordless. We found one earlier Linux implementation of the same idea, [WizGery/ps5-mediatek-fixes](https://github.com/WizGery/ps5-mediatek-fixes) (`vincular.py` plus a root udev rule, aimed at PS5 consoles running Linux); this repo adds the optional passwordless helper, stale-key handling and a GUI switch around it. We found no general-purpose Linux tool for it (searched GitHub and the web; absence of evidence, not proof).
-- **A kernel bug write-up and draft patch.** With the Bluetooth microphone on, the stock `hid-playstation` driver reports the audio frames as phantom stick and button input. `kernel/` has a draft patch (compiled, never loaded, not sent upstream) and `docs/PROTOCOL.md` the evidence.
+- **A kernel bug write-up.** With the Bluetooth microphone on, the stock `hid-playstation` driver reports the audio frames as phantom stick and button input. `docs/PROTOCOL.md` has the evidence; a fix has been posted to linux-input by someone else (see there).
 - **Verified protocol notes** for what we touched, including findings that cost time: the Bluetooth mic needs a keepalive about every 2 s, speaker reports must be paced at 21.333 ms, and pairing a pad that is still connected to another host leaves a half-written pairing.
 
 ## What builds on other projects
@@ -87,7 +87,7 @@ Other open-source tools cover overlapping ground: [ds5bridge](https://github.com
 ## Known limits
 - Tested on two standard DualSense pads (firmware details were read from one) and two PCs (Ubuntu 26.04 on GNOME/Wayland, Bazzite); behaviour elsewhere is unknown. Power savings were never measured (the pad reports battery in 10% steps).
 - Games that talk to the pad natively (Proton/libScePad) still need a virtual-USB bridge such as ds5bridge; apps that play to a PipeWire output work.
-- Over Bluetooth the mute button toggles only the mute LED; over a cable it also mutes and unmutes the PipeWire microphone source, so the LED always says what the mic is doing. Enabling the Bluetooth mic stream makes the stock kernel report phantom stick/button input; `kernel/` has a draft patch (GPL-2.0, compiled but never loaded; needs a Signed-off-by before sending).
+- Over Bluetooth the mute button toggles only the mute LED; over a cable it also mutes and unmutes the PipeWire microphone source, so the LED always says what the mic is doing. Enabling the Bluetooth mic stream makes the stock kernel report phantom stick/button input; see `docs/PROTOCOL.md` for the kernel side.
 - Bluetooth mic quality is poor (30-45% word error vs ~1% for a laptop mic on the same speech) for every mode and volume tried.
 - `dualsensectl led-brightness` has no visible effect on this pad; the app does not offer it. Steam writing its own output reports over Bluetooth was not tested.
 - The passwordless rule needs polkit 0.106 or newer (JavaScript rules): on Debian 11, Ubuntu 22.04 and older it is ignored, pairing then asks for a password, and auto-pair stops with "pkexec step would fail" before it writes the pad.
@@ -108,4 +108,4 @@ CI (GitHub Actions) runs ruff, shellcheck, actionlint, `udevadm verify`, codespe
 Built with Claude (Anthropic's AI assistant) in Claude Code, and checked by independent read-only AI review passes. The commit trailers say so. The protocol findings and the pairing were checked by the maintainer on real pads; the settings app and the audio path were verified by hand, not by automated tests (the unit tests cover pairing, the root helper, the installers and the services' failure handling).
 
 ## License
-MIT (see `LICENSE`). The kernel patch in `kernel/` is GPL-2.0-only (see `kernel/LICENSE`).
+MIT (see `LICENSE`).

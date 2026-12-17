@@ -1,6 +1,0 @@
-The patch in this directory (hid-playstation-ignore-bt-audio.patch and COMMIT-MESSAGE.txt)
-modifies drivers/hid/hid-playstation.c of the Linux kernel and is licensed under
-GPL-2.0-only, the same as that file (SPDX: GPL-2.0-only).
-
-The MIT license in the top-level LICENSE does not apply to this directory.
-It has not been sent upstream; a Signed-off-by from its author is required first.

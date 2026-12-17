@@ -24,4 +24,4 @@ pre-commit install                          # ruff, shellcheck, codespell, gitle
 - The project is built with an AI assistant and every change is checked by tests and review passes; if you used one too,
   you stay responsible for what you submit. Say what you verified by hand and what you did not.
 
-Contributions are accepted under the MIT licence of the project (the kernel patch in `kernel/` is GPL-2.0-only).
+Contributions are accepted under the MIT licence of the project.
