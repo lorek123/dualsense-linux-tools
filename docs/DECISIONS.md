@@ -61,7 +61,7 @@ cable-prefer switch and the unplug/PS reconnect round trip; the GUI test tone; t
 * At the time of this entry: one controller, one firmware (`0x110002a`), one Bluetooth adapter, Ubuntu 26.04 / kernel 7.0.0-44 / GNOME 50. Later: a second pad and a second PC (Bazzite); see the README's known limits.
   Layout bytes may differ on other firmware or on the DualSense Edge.
 * KDE, other distributions and other Bluetooth adapters: untested. (Two pads on cables at once was verified later, 2026-12-13.)
-* The report-type nibble used for the kernel patch (1 = state, 2 = mic) comes from one pad; other firmware is unchecked.
+* The report-type nibble (1 = state, 2 = mic) was seen on two pads, both firmware `0x110002a`; other firmware and the Edge are unchecked.
 
 **Protocol**
 * Meaning of many header bytes in `0x32`/`0x36`/`0x39` (`[2]=91`, `[3]=06/07`, `[4]=7E/FE`, `[10]=D2`, `[11]=40`, ...).
@@ -92,7 +92,7 @@ cable-prefer switch and the unplug/PS reconnect round trip; the GUI test tone; t
 * **Steam** (Steam Input overwriting output reports over Bluetooth) is untested: Steam is not installed here.
 * No real game, Proton title or native-controller app was tested against the outputs or against the "wired disguise"
   question. ds5bridge was **not** tried (it needs a root service and `vhci_hcd`).
-* Our own draft kernel patch was never loaded (Secure Boot is on here) and was dropped on 2026-12-17: the same fix was already posted to linux-input ("HID: playstation: ignore DualSense Bluetooth microphone reports", v1 26 Oct, v2 25 Nov 2026; also an RFC from 13 Nov). Not tested on hardware by us.
+* Our own draft kernel patch was never loaded (Secure Boot is on here) and was dropped on 2026-12-17: the same fix was already posted to linux-input ("HID: playstation: ignore DualSense Bluetooth microphone reports", v1 26 Oct, v2 25 Nov 2026; also an RFC from 13 Nov). A hand port of v2 was later loaded on the bc250 and worked (docs/PROTOCOL.md section 8).
 * Nothing was sent upstream (kernel, BlueZ, dualsensectl, Steam).
 * No Linux tool for firmware updates exists; none was written.
 

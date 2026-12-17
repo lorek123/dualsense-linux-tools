@@ -201,9 +201,35 @@ The kernel driver exposes them as a separate "Motion Sensors" input device (whic
 kernel 7.0.0-44 showed `ABS_X/Y/RX/RY` sweeping 0..255 and ~250 events on every button. Counts in a 4 s capture:
 2743 state reports (type 1) and 400 mic frames (type 2), perfectly separated by the nibble.
 
-Fix: not ours. The same check (ignore type 2) was posted to linux-input as "HID: playstation: ignore DualSense Bluetooth
-microphone reports" (v1 26 Oct, v2 25 Nov 2026, plus an RFC on 13 Nov); it was not in the HID `for-next` tree on 2026-12-17.
-We dropped our own draft patch and did not test theirs. Only CachyOS kernels were reported to carry a fix.
+**Tags seen (2026-12-17, 10 s each, mic stream on, CRC checked).** Only tags 1 and 2 occur:
+
+| Pad, kernel | State (1) | Mic (2) | Other |
+|---|---|---|---|
+| black, firmware 0x110002a, 7.0.0-48 (Ubuntu) | 6709 | 999 | 0 |
+| white, firmware 0x110002a, 7.3.9 (Bazzite) | 6022 | 999 | 0 |
+
+**The touchpad is affected too.** The touchpad is its own input device and udev tags it `ID_INPUT_TOUCHPAD=1`, so a desktop
+treats it as a touchpad. The driver reads the touch fields and the touchpad-click bit from every parsed report, so the mic
+frames also give a finger down on most frames and click bits. From the raw mic frames (999 per 10 s): click bit set in 177
+(black pad) and 46 (white pad) frames, finger 0 "down" in 817 and 949. This was derived from the report layout and the
+driver source; the touchpad event node was not readable here, so the events themselves were **not observed**, and whether
+a desktop moved or clicked the pointer was not checked. The gamepad device was observed (below).
+
+**Upstream.** Not ours: the same check (ignore tag 2) was posted to linux-input as "HID: playstation: ignore DualSense
+Bluetooth microphone reports" (v1 26 Oct, v2 25 Nov 2026, plus an RFC on 13 Nov; Red Hat bugzilla 2554570). It was not in the
+HID `for-next` tree and had no replies in a lore search on 2026-12-17. We dropped our own draft patch.
+
+**Test of v2 (white pad, Bazzite kernel 7.3.9-ogc1.1, 10 s, mic stream on, pad at rest).** A hand port of v2 onto the
+7.3.9 `hid-playstation.c` (not the maintainers' exact patch) was built out of tree and loaded:
+
+| Gamepad evdev device | stock driver | v2 port | v2 port, mic off |
+|---|---|---|---|
+| button events | 1200 (13 codes) | 0 | 0 |
+| axis events | 12430 (8 codes) | 2921 (codes 0 and 4) | 3317 (codes 0 and 4) |
+
+The remaining axis events are also there with the mic off, so they are noise of the pad itself, not mic data. No
+"Unknown tag" or CRC messages appeared in the kernel log. Not tested: other firmware, USB, the Edge, runs longer than 10 s,
+the touchpad event node.
 
 ---
 
