@@ -372,7 +372,7 @@ class HostTableBackupTest(unittest.TestCase):
 
 class PairSlotTest(unittest.TestCase):
     """pair --slot: BlueZ pairing into one PS + button slot, with fake bluetoothctl calls."""
-    PAD = "24:A6:FA:00:00:01"
+    PAD = "AA:BB:CC:00:00:01"
 
     def setUp(self):
         self.P = load("pair_slot", "pair.py")
@@ -390,7 +390,7 @@ class PairSlotTest(unittest.TestCase):
                        m.patch.object(self.P.subprocess, "Popen", lambda *a, **k: FakeProc())):
             target.start()
             self.addCleanup(target.stop)
-        self.P.adapter_addr = lambda: "A8:72:4D:00:00:02"
+        self.P.adapter_addr = lambda: "AA:BB:CC:00:00:02"
         self.P.marker_clear = lambda pad, ad: self.calls.append(("marker_clear", pad))
 
     def fake_btctl(self, seen, bonded):
