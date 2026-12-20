@@ -48,8 +48,9 @@ write `0x0A`, and write the same key into BlueZ so both sides agree:
 ```
 then `systemctl restart bluetooth`. Afterwards a PS-button press connects the pad with no pairing dialog; this
 survived power cycling. After `--apply` the read-back of `0x09` showed an all-zero host address, which did not
-matter in practice. Seen again on the black pad (2026-12-20, auto-pair): all zero right after the write, this PC a few
-minutes later, so the pad seems to update `0x09` after a delay (how long was not measured). Because `0x09` is not a reliable read-back (it also kept naming the previous host
+matter in practice. Seen again on both pads (2026-12-20, auto-pair): all zero in the read-back right after the write. On the white pad a
+separate process read `0x09` every 0.5 s during the same run and never saw the zero: it went from the old host straight
+to this PC, so the all-zero state lasts less than about half a second. Because `0x09` is not a reliable read-back (it also kept naming the previous host
 on the black pad after a write that worked, see the host table below), `pair` takes a write as done when `0x09` **or** the
 `0x0B` host table lists this adapter afterwards; if neither does, nothing is staged and the "paired by this tool" marker is
 dropped so the next run re-keys. Presence in `0x0B` proves less when the adapter was already in the table before the write;

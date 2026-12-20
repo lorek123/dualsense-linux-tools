@@ -444,7 +444,7 @@ def auto_pair(a, mac, node):
         return
     r = subprocess.CompletedProcess(cmd, p.returncode, out)
     for line in r.stdout.splitlines():
-        if line.split()[:1] and line.split()[0] in ("controller", "current", "this", "Already", "written.", "Installed.", "pkexec", "Dry"):
+        if line.split()[:1] and line.split()[0] in ("controller", "current", "this", "Already", "written.", "Installed.", "pkexec", "Dry", "note:"):
             print("auto-pair: " + line, flush=True)
     if r.returncode:
         print(f"auto-pair: failed (exit {r.returncode}); will retry after the cable is replugged", flush=True)
