@@ -99,5 +99,23 @@ class JackRouteTests(unittest.TestCase):
             self.assertEqual(seen, expect)
 
 
+class AttenuationTests(unittest.TestCase):
+    def run_with(self, conf):
+        import unittest.mock as m
+        with m.patch.object(S, "load_config", return_value=conf), m.patch.object(S.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            S.apply_attenuation("aa:bb:cc:11:22:33")
+        return run
+
+    def test_sends_the_saved_values(self):
+        run = self.run_with({"rumble_attenuation": 3, "trigger_attenuation": 5})
+        self.assertEqual(run.call_args[0][0], ["dualsensectl", "-d", "aa:bb:cc:11:22:33", "attenuation", "3", "5"])
+
+    def test_defaults_to_full_strength_and_ignores_bad_values(self):
+        self.assertEqual(self.run_with({}).call_args[0][0][-3:], ["attenuation", "0", "0"])
+        self.run_with({"rumble_attenuation": 9}).assert_not_called()
+        self.run_with({"trigger_attenuation": "2"}).assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

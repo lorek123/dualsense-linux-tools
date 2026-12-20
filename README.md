@@ -76,6 +76,7 @@ Written by the app to `~/.config/dualsense-linux-tools/config.json` and read by 
 | `auto_pair_usb` | false | pair a not-yet-paired pad automatically when it is plugged in |
 | `mic_muted_default` | true | mic stream off and mute LED lit at connect; over USB the sound card's capture is switched off |
 | `speaker_volume` | 255 | 0-255, sent to the pad at every connect |
+| `rumble_attenuation`, `trigger_attenuation` | 0 | vibration strength, 0 = full to 7 = weakest (rumble and haptics; trigger vibration), sent at every connect |
 | `speaker_gain` | 2 | the pad's speaker preamp, 0-7, sent at every connect (2 is what the kernel uses on USB; over Bluetooth nothing set it before) |
 | `route_auto` | true | follow the pad's headphone jack (speaker when nothing is plugged in), on Bluetooth too |
 | `headphone` | false | with `route_auto` false: route audio to the headphone jack instead of the speaker |

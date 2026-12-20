@@ -24,7 +24,7 @@ CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/
 CONF = os.path.join(CONF_DIR, "config.json")
 RUNTIME = runtime_dir()
 DEFAULTS = {"dim_after": 60, "off_after": 600, "haptics_max": 25, "haptics_gain": 3.0, "direct_max": 50,
-            "amp": 0.9, "headphone": False, "route_auto": True, "speaker_gain": 2, "prefer_usb": True, "auto_pair_usb": False, "speaker_volume": 255,
+            "amp": 0.9, "headphone": False, "route_auto": True, "speaker_gain": 2, "rumble_attenuation": 0, "trigger_attenuation": 0, "prefer_usb": True, "auto_pair_usb": False, "speaker_volume": 255,
             "mic_muted_default": True}
 EFFECTS = [
     ("Off", "off", []),
@@ -545,10 +545,27 @@ class Window(Adw.ApplicationWindow):
         pl.connect("notify::selected", lambda r, _: self.ctl("player-leds", str(r.get_selected()), "instant"))
         g.add(pl)
         p.add(g)
+        vib = Adw.PreferencesGroup(title="Vibration strength",
+                                   description="Like the PS5's intensity setting: 0 is full strength, 7 the weakest. Saved, and re-sent whenever the controller connects")
+        self.atten = {}
+        for key, title in (("rumble_attenuation", "Rumble and haptics reduction"), ("trigger_attenuation", "Trigger vibration reduction")):
+            row = Adw.SpinRow(title=title, adjustment=Gtk.Adjustment(value=self.conf.get(key, 0), lower=0, upper=7, step_increment=1))
+            row.connect("notify::value", self.on_attenuation)
+            self.atten[key] = row
+            vib.add(row)
+        p.add(vib)
         self.trig = {}
         for side, title in (("left", "Left trigger (L2)"), ("right", "Right trigger (R2)")):
             p.add(self.trigger_group(side, title))
         return p
+
+    def on_attenuation(self, *_):
+        if self._busy:
+            return
+        r, t = (int(self.atten[k].get_value()) for k in ("rumble_attenuation", "trigger_attenuation"))
+        self.conf["rumble_attenuation"], self.conf["trigger_attenuation"] = r, t
+        save_conf(self.conf)
+        self.ctl_all("attenuation", str(r), str(t))
 
     def on_lightbar(self):
         if self._busy:

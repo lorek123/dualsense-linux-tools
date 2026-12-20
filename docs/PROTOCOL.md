@@ -151,6 +151,14 @@ much stronger than sines; frequency (60-200 Hz) barely matters. Strong haptics s
   quiet. By ear (black pad, Bluetooth, volume 255, a quiet 1 kHz tone at 0.1 of full scale, 2 s each): gain 0, 2 and 4
   gave a clear step each, none distorted or buzzed. Values above 4 and loud material were **not tested**. `ds-stream`
   sends `speaker_gain` (default 2) at every connect.
+* **Vibration attenuation** (output report, `valid_flag1` bit 6, `reduce_motor_power` at common offset 36: bits 0-2
+  rumble, bits 4-6 trigger vibration; 0 = full, 7 = weakest; `dualsensectl attenuation R T`). The kernel never sets it.
+  On the white pad over Bluetooth, a 1 s kernel FF_RUMBLE at a fixed 0x6000 felt weaker at each of 0, 3 and 7, and almost
+  unnoticeable at 7. Trigger vibration and the audio haptics that `ds-stream` sends were **not tested**. Strength
+  ceiling, same pad: kernel FF_RUMBLE at 0xFFFF felt about as strong as `ds-stream` direct haptics (150 Hz, 0.9 of full
+  scale on ch 3/4) at `direct_max` 127, and clearly stronger than at 50; the rumble rattled a bit more. Attenuation 0 is
+  already full strength: there is nothing above it. `ds-stream`
+  sends `rumble_attenuation`/`trigger_attenuation` (default 0) at every connect.
 * **Headphone jack over Bluetooth:** the input report's `status[1]` bit 0 (headphone) and bit 1 (mic) are there over
   Bluetooth too, but the kernel reads them only on USB. `ds-stream` follows bit 0 itself (`route_auto`, default on):
   report header `D6`/`D3` and `dualsensectl speaker headphone|internal`. Checked with a headset on the black pad over Bluetooth: one switch per plug and unplug after a 0.3 s settle time (without it, plugging in bounced in/out/in within a second). Whether sound then really comes out of the headset was not listened to.

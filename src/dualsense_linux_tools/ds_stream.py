@@ -196,6 +196,23 @@ def apply_speaker_volume(mac=None):
         print(f"speaker volume {vol} " + ("sent" if r.returncode == 0 else f"failed (exit {r.returncode})"), flush=True)
 
 
+def apply_attenuation(mac=None):
+    """Send the vibration strength saved in the config: `rumble_attenuation` (rumble and haptic motors) and
+    `trigger_attenuation` (adaptive-trigger vibration), 0 = full strength (the pad's default) to 7 = weakest, like the
+    PS5's intensity setting. The pad forgets it when it powers off; the kernel never sets it."""
+    c = load_config()
+    r, t = c.get("rumble_attenuation", 0), c.get("trigger_attenuation", 0)
+    if not all(isinstance(v, int) and 0 <= v <= 7 for v in (r, t)):
+        return
+    try:
+        p = subprocess.run(["dualsensectl", *(["-d", mac] if mac else []), "attenuation", str(r), str(t)],
+                           capture_output=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"vibration attenuation failed: {e}", flush=True)
+        return
+    print(f"vibration attenuation {r}/{t} " + ("sent" if p.returncode == 0 else f"failed (exit {p.returncode})"), flush=True)
+
+
 def jack_state(d):
     """Headphone plugged into the pad's jack, from one input report (status[1] bit 0): True/False, or None when the report
     carries no status (a Bluetooth microphone frame, another report). Bluetooth 0x31 state reports and USB 0x01 both have it;
@@ -529,6 +546,7 @@ def main():
                 if link and link != last_link:
                     apply_speaker_volume(mac)
                     apply_speaker_gain(mac)
+                    apply_attenuation(mac)
                     reassert_mute_led(mac)
                 last_link = link
                 if a.exit_when_gone:
