@@ -4,7 +4,9 @@
 Watches the 0x31 input reports on the BT hidraw node. Stick drift is ignored (dead zone);
 buttons, triggers and sticks moved past the threshold count as activity.
   mute button            : toggles the mute LED and writes 1/0 to $XDG_RUNTIME_DIR/ds-muted. It does NOT
-                           start the mic stream: with the mic on, hid-playstation reports phantom stick/button input
+                           start the mic stream: with the mic on, hid-playstation reports phantom stick/button input.
+                           On a cable it also switches the pad's sound card capture off/on (what really silences
+                           the USB mic) and re-sends the pad's own mic-mute bit after the kernel has flipped it
   idle > --dim-after     : lightbar off, player LEDs off, mic off (restored on activity)
   idle > --off-after     : dualsensectl power-off (press PS to wake)
 Dry-run by default; pass --run to act. --off-after 0 disables power-off.
@@ -353,7 +355,9 @@ def write_mute_state(mac, muted):
 
 def mute_mic(a, usb=False, mac=None, card=None):
     """Mic off by default: stream disabled, mute LED lit, and over USB the PipeWire source muted."""
-    print("microphone: disabled by default (press the pad's mute button only changes the LED; apps can enable the mic)", flush=True)
+    print("microphone: disabled by default (the mute button turns it on; over Bluetooth apps can enable the mic stream)", flush=True)
+    if usb:
+        usb_capture(card, True, run=a.run)               # first: on a cable this is what actually silences the mic
     for args in (("microphone", "off"), ("microphone-led", "on")):
         for _ in range(4 if usb else 1):                 # right after the cable goes in the HID interface may still be re-probing
             if ctl(*args, run=a.run, mac=mac) == 0:
@@ -369,9 +373,48 @@ def mute_mic(a, usb=False, mac=None, card=None):
             subprocess.run(ctl_cmd, check=False)
 
 
+REASSERT_DELAY = 0.3     # s after a press: hid-playstation sends its own mic-mute bit and LED at once, ours must come later
+
+
+def usb_capture(card, muted, run=True):
+    """Switch the capture of the pad's USB sound card off (muted) or on. The card has one switch, 'Headset', and off silences
+    the built-in mic too (measured: exact zeros). It sits below PipeWire and the kernel never touches it, so it is what makes
+    "muted" true on a cable: `wpctl set-mute` alone did not silence the Pro Audio source, and the pad's own mute bit is
+    flipped by the kernel on every press."""
+    if card is None:
+        return
+    cmd = ["amixer", "-q", "-c", str(card), "sset", "Headset", "nocap" if muted else "cap"]
+    print("  $", *cmd, flush=True)
+    if run:
+        try:
+            subprocess.run(cmd, check=False, timeout=10)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"  amixer failed: {e}", flush=True)
+
+
+def reassert_pad_mute(a, mac, muted):
+    """hid-playstation keeps a mic-mute state of its own (it starts unmuted at every connect, flips on every press and is
+    never reported) and writes the pad's mute bit and LED from it. Re-send ours after it, so bit, LED and state file agree."""
+    ctl("microphone", "off" if muted else "on", run=a.run, mac=mac)
+    ctl("microphone-led", "on" if muted else "off", run=a.run, mac=mac)
+
+
+def set_usb_mute(a, mac, card, muted):
+    """Mute or unmute a pad on a cable: the sound card switch at once, then the state file and PipeWire's flag (what apps
+    show), then the pad's own bit and LED once the kernel has had its turn."""
+    usb_capture(card, muted, run=a.run)
+    if a.run:
+        write_mute_state(mac, muted)
+        src = usb_mic_node(card)
+        if src is not None:
+            subprocess.run(["wpctl", "set-mute", str(src), "1" if muted else "0"], check=False)
+    threading.Timer(REASSERT_DELAY, reassert_pad_mute, args=(a, mac, muted)).start()
+
+
 def cable_mute_watch(a, mac, usbdir):
-    """Mute button of a pad on a cable (the Bluetooth session is not running then): toggles the mute LED, the state file and the
-    PipeWire microphone source, so the LED always says what the mic is doing. Ends when the pad leaves the cable."""
+    """Mute button of a pad on a cable (the Bluetooth session is not running then): toggles the sound card's capture switch, the
+    state file, PipeWire's mute flag, the pad's mute bit and its LED, so the LED says what the mic is doing. Ends when the pad
+    leaves the cable."""
     node, card = usb_hidraw_of(usbdir), usb_alsa_card(usbdir)
     if not node:
         return
@@ -393,12 +436,8 @@ def cable_mute_watch(a, mac, usbdir):
                     if mute_pressed(prev, d, USB_MUTE_BYTE):
                         muted = not muted
                         print(f"mute button (cable, {mac}): {'muted' if muted else 'unmuted'}", flush=True)
-                        ctl("microphone-led", "on" if muted else "off", run=a.run, mac=mac)
-                        if a.run:
-                            write_mute_state(mac, muted)
-                        src = usb_mic_node(card)
-                        if src is not None and a.run:
-                            subprocess.run(["wpctl", "set-mute", str(src), "1" if muted else "0"], check=False)
+                        card = card if card is not None else usb_alsa_card(usbdir)
+                        set_usb_mute(a, mac, card, muted)
                     prev = d
             elif not os.path.exists(node):
                 break
@@ -509,9 +548,12 @@ def main():
             if node and mac not in light_done:
                 light_done.add(mac)
                 apply_saved_colour(a, mac)
-            if node and a.mic_muted and mac not in mic_done:
+            if node and mac not in mic_done:
                 mic_done.add(mac)
-                mute_mic(a, usb=True, mac=mac, card=usb_alsa_card(d))
+                if a.mic_muted:
+                    mute_mic(a, usb=True, mac=mac, card=usb_alsa_card(d))
+                else:                                        # a switch left off (e.g. restored by alsactl) must not mute it
+                    usb_capture(usb_alsa_card(d), False, run=a.run)
             elif node and a.auto_pair and mac not in pair_tried:
                 pair_tried.add(mac)
                 auto_pair(a, mac, node)

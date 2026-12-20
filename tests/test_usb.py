@@ -626,5 +626,74 @@ class InstallersPointAtRealFilesTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, f"{sub}: {r.stderr[-300:]}")
 
 
+class UsbMuteTest(unittest.TestCase):
+    """On a cable the sound card's capture switch is what silences the mic; the pad's own bit and LED are re-sent after the
+    kernel has flipped them (it keeps a mute state of its own)."""
+    MAC = "aa:bb:cc:11:22:33"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        old, DP.MUTE_STATE = DP.MUTE_STATE, os.path.join(self.tmp.name, "ds-muted")
+        self.addCleanup(setattr, DP, "MUTE_STATE", old)
+        self.calls = []
+        m = unittest.mock
+        for target, fake in ((DP.subprocess, "run"), (DP, "ctl"), (DP, "usb_mic_node"), (DP.threading, "Timer")):
+            p = m.patch.object(target, fake, side_effect=self.recorder(fake))
+            p.start()
+            self.addCleanup(p.stop)
+
+    def recorder(self, name):
+        def fake(*args, **kw):
+            if name == "run":
+                self.calls.append(("run", list(args[0])))
+            elif name == "ctl":
+                self.calls.append(("ctl", args))
+                return 0
+            elif name == "usb_mic_node":
+                return 277
+            elif name == "Timer":                         # run the delayed call at once, but record that it was delayed
+                delay, fn = args[0], args[1]
+                self.calls.append(("timer", delay))
+                t = unittest.mock.Mock()
+                t.start.side_effect = lambda: fn(*kw.get("args", ()), **kw.get("kwargs", {}))
+                return t
+        return fake
+
+    def a(self, run=True):
+        return unittest.mock.Mock(run=run)
+
+    def test_mute_switches_the_card_first_then_resends_bit_and_led_after_the_kernel(self):
+        DP.set_usb_mute(self.a(), self.MAC, 2, True)
+        self.assertEqual(self.calls[0], ("run", ["amixer", "-q", "-c", "2", "sset", "Headset", "nocap"]))
+        self.assertIn(("run", ["wpctl", "set-mute", "277", "1"]), self.calls)
+        i = self.calls.index(("timer", DP.REASSERT_DELAY))
+        self.assertGreater(DP.REASSERT_DELAY, 0)
+        self.assertEqual(self.calls[i + 1:], [("ctl", ("microphone", "off")), ("ctl", ("microphone-led", "on"))])
+        self.assertTrue(DP.read_mute_state(self.MAC))
+
+    def test_unmute_opens_the_card_and_clears_the_pad_bit(self):
+        DP.set_usb_mute(self.a(), self.MAC, 2, False)
+        self.assertEqual(self.calls[0], ("run", ["amixer", "-q", "-c", "2", "sset", "Headset", "cap"]))
+        self.assertEqual(self.calls[-2:], [("ctl", ("microphone", "on")), ("ctl", ("microphone-led", "off"))])
+        self.assertFalse(DP.read_mute_state(self.MAC))
+
+    def test_unknown_card_and_dry_run_run_nothing(self):
+        DP.usb_capture(None, True)
+        self.assertEqual(self.calls, [])
+        DP.set_usb_mute(self.a(run=False), self.MAC, 2, True)
+        self.assertFalse([c for c in self.calls if c[0] == "run"])
+        self.assertIsNone(DP.read_mute_state(self.MAC))
+
+    def test_mute_at_connect_switches_the_card_off_first(self):
+        DP.mute_mic(self.a(), usb=True, mac=self.MAC, card=2)
+        self.assertEqual(self.calls[0], ("run", ["amixer", "-q", "-c", "2", "sset", "Headset", "nocap"]))
+        self.assertIn(("ctl", ("microphone", "off")), self.calls)
+
+    def test_a_missing_amixer_does_not_raise(self):
+        with unittest.mock.patch.object(DP.subprocess, "run", side_effect=FileNotFoundError("amixer")):
+            DP.usb_capture(2, True)
+
+
 if __name__ == "__main__":
     unittest.main()

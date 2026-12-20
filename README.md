@@ -74,7 +74,7 @@ Written by the app to `~/.config/dualsense-linux-tools/config.json` and read by 
 | `dim_after`, `off_after` | 60, 600 s | idle seconds before LEDs go off / the pad powers off (0 = never) |
 | `prefer_usb` | true | when the cable is attached, drop Bluetooth and use USB |
 | `auto_pair_usb` | false | pair a not-yet-paired pad automatically when it is plugged in |
-| `mic_muted_default` | true | mic stream off and mute LED lit at connect; over USB the PipeWire source is muted |
+| `mic_muted_default` | true | mic stream off and mute LED lit at connect; over USB the sound card's capture is switched off |
 | `speaker_volume` | 255 | 0-255, sent to the pad at every connect |
 | `headphone` | false | route audio to the headphone jack instead of the speaker |
 | `amp`, `haptics_gain`, `haptics_max`, `direct_max` | 0.9, 3.0, 25, 50 | audio level and haptics strength |
@@ -87,7 +87,7 @@ Other open-source tools cover overlapping ground: [ds5bridge](https://github.com
 ## Known limits
 - Tested on two standard DualSense pads (firmware details were read from one) and two PCs (Ubuntu 26.04 on GNOME/Wayland, Bazzite); behaviour elsewhere is unknown. Power savings were never measured (the pad reports battery in 10% steps).
 - Games that talk to the pad natively (Proton/libScePad) still need a virtual-USB bridge such as ds5bridge; apps that play to a PipeWire output work.
-- Over Bluetooth the mute button toggles only the mute LED; over a cable it also mutes and unmutes the PipeWire microphone source, so the LED always says what the mic is doing. Enabling the Bluetooth mic stream makes the stock kernel report phantom stick, button and touchpad input (the touchpad is the one a desktop may treat as a mouse); see `docs/PROTOCOL.md` for the kernel side.
+- Over Bluetooth the mute button toggles only the mute LED; over a cable it also switches the pad's sound card capture off and on (and re-sends the pad's own mute bit after the kernel's), so the LED says what the mic is doing. Enabling the Bluetooth mic stream makes the stock kernel report phantom stick, button and touchpad input (the touchpad is the one a desktop may treat as a mouse); see `docs/PROTOCOL.md` for the kernel side.
 - Bluetooth mic quality is poor (30-45% word error vs ~1% for a laptop mic on the same speech) for every mode and volume tried.
 - `dualsensectl led-brightness` has no visible effect on this pad; the app does not offer it. Steam writing its own output reports over Bluetooth was not tested.
 - The passwordless rule needs polkit 0.106 or newer (JavaScript rules): on Debian 11, Ubuntu 22.04 and older it is ignored, pairing then asks for a password, and auto-pair stops with "pkexec step would fail" before it writes the pad.
