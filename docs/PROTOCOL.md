@@ -171,7 +171,9 @@ the built-in speaker (see section 6).
   lightbar has its own brightness. The kernel never sets it; `ds-power` sends `led_brightness` (default 0) at connect.
 * **Power-save bits** (`valid_flag1` bit 1, `power_save_control`: touch bit 0, motion bit 1, as `dualsensectl`
   defines them): over USB, setting touch+motion (the mute bit kept) changed nothing that could be seen: the white pad
-  still sent ~250 reports/s, each with a new motion sample and sensor timestamp. Over Bluetooth **not tested**. Note
+  still sent ~250 reports/s, each with a new motion sample and sensor timestamp. Over Bluetooth the same (black pad,
+  output report 0x31 with only this field enabled): ~800 state reports/s, every one with a new motion sample, before,
+  during and after. Not used by the tools. Note
   that the kernel writes the whole byte (only the mute bit) on every mute change, so it would undo these bits anyway.
 * **Headphone jack over Bluetooth:** the input report's `status[1]` bit 0 (headphone) and bit 1 (mic) are there over
   Bluetooth too, but the kernel reads them only on USB. `ds-stream` follows bit 0 itself (`route_auto`, default on):
@@ -223,6 +225,19 @@ per [nchie/dualsense-updater-rs](https://github.com/nchie/dualsense-updater-rs),
 | NVS lock status | `03 03` (0 unlocked, 1 locked) |
 
 **Dangerous, do not guess near these:** Erase Device Info `01 0D` (one byte from Read Device Info `01 0C`), Reset `01 01`, Set BT Address `09 01`, Set bonding `01 0E`, NVS Unlock `03 02`, power charge on/off `02 02`/`02 03`, Set DFU mode and the secure-boot-loader commands (report `0xA0`, said to be ineffective on retail pads), and all Venom/Spider/Bluetooth patch commands (firmware patching).
+
+**Which of these exist on a retail pad.** The white pad's HID descriptor (read from sysfs) declares feature reports
+`05 08 09 0A 0B 0C 20 21 22 80 81 82 83 84 85 A0 E0 F0 F1 F2 F4 F5`; `A0` is only 1 byte long. It has **no** `90`/`91`
+(gyro offset), `A4` (table ID, OTP, audio codec state) or `A5` (Bluetooth power/radio tables), so the commands on
+those reports, and the multi-byte `A0` ones (DFU mode, VDD power, read OTP), cannot be sent to it; psdevwiki itself
+says DFU mode does not work on retail pads. The rest is the factory/service set on `80`/`81` (chip firmware patching,
+identity writes, NVS lock/unlock, charging on/off, external VDD on/off): none of it switches off touch or motion, and the
+tools use none of it.
+
+**Power-save bits, research.** dualsense-ts documents the touch/motion/haptics/audio disable flags as "valid protocol
+bits" that "produce no confirmed observable change in our testing" (only the mute flags had an effect), the same as
+measured here on USB and Bluetooth. Whether they lower internal power draw would need a current measurement (USB power
+meter, full battery); not done.
 
 ## 7c. Motion sensors
 
