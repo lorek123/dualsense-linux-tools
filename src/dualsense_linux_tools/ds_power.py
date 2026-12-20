@@ -620,6 +620,7 @@ def main():
                 light_done.add(mac)
                 apply_saved_colour(a, mac)
                 apply_led_brightness(a, mac)
+                apply_attenuation(a, mac)
             if node and mac not in mic_done:
                 mic_done.add(mac)
                 if a.mic_muted:
@@ -697,6 +698,15 @@ def apply_led_brightness(a, mac=None):
         ctl("led-brightness", str(v), run=a.run, mac=mac)
 
 
+def apply_attenuation(a, mac=None):
+    """Vibration strength saved in the config (`rumble_attenuation`, `trigger_attenuation`, 0-7), sent at connect like the
+    LED brightness, so it holds without ds-stream too (ds-stream also sends it when the link changes)."""
+    c = load_config()
+    r, t = c.get("rumble_attenuation", 0), c.get("trigger_attenuation", 0)
+    if all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 7 for v in (r, t)) and (r or t):
+        ctl("attenuation", str(r), str(t), run=a.run, mac=mac)
+
+
 class Uevents:
     """Wakes the main loop when a DualSense appears or goes (kernel uevent for hidraw or USB), so a new pad is seen within
     milliseconds instead of at the next 2 s poll. Without the netlink socket it degrades to plain waiting."""
@@ -748,6 +758,7 @@ def watch(a, dev, fd, mac=None):
     prev, last, dimmed, muted, mic = None, time.monotonic(), False, False, MicStream()
     apply_saved_colour(a, mac)                           # first: it is the part you see
     apply_led_brightness(a, mac)
+    apply_attenuation(a, mac)
     if a.mic_muted:
         mute_mic(a, mac=mac)
         muted = True

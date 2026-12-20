@@ -371,37 +371,57 @@ class HostTableBackupTest(unittest.TestCase):
 
 
 class PairSlotTest(unittest.TestCase):
-    """pair --slot: BlueZ pairing into one PS + button slot, with fake bluetoothctl calls."""
+    """pair --slot: BlueZ pairing into one PS + button slot, against a fake BlueZ that keeps state."""
     PAD = "AA:BB:CC:00:00:01"
 
     def setUp(self):
-        self.P = load("pair_slot", "pair.py")
+        import unittest.mock as m
+        self.m, self.P = m, load("pair_slot", "pair.py")
         self.calls, self.sent = [], []
+        # BlueZ state: known (in `devices`), paired, bonded; `outcome` is what a `pair` sent over stdin leads to
+        self.bz = {"known": True, "paired": True, "bonded": True}
+        self.remove_works, self.seen_in_scan, self.outcome = True, True, ("yes", "yes")
         test = self
 
         class FakeProc:
-            stdin = type("S", (), {"write": lambda s, c: test.sent.append(c.strip()), "flush": lambda s: None})()
-            def wait(self, t=None): return 0
-            def kill(self): pass
-        import unittest.mock as m
-        self.P = load("pair_slot", "pair.py")
-        self.m = m
-        for target in (m.patch.object(self.P.time, "sleep", lambda s: None),
-                       m.patch.object(self.P.subprocess, "Popen", lambda *a, **k: FakeProc())):
-            target.start()
-            self.addCleanup(target.stop)
-        self.P.adapter_addr = lambda: "AA:BB:CC:00:00:02"
-        self.P.marker_clear = lambda pad, ad: self.calls.append(("marker_clear", pad))
+            class stdin:
+                @staticmethod
+                def write(c):
+                    c = c.strip()
+                    test.sent.append(c)
+                    if c == "scan on" and test.seen_in_scan:
+                        test.bz["known"] = True
+                    if c.startswith("pair "):
+                        test.bz["paired"], test.bz["bonded"] = (v == "yes" for v in test.outcome)
 
-    def fake_btctl(self, seen, bonded):
+                @staticmethod
+                def flush():
+                    pass
+
+            def wait(self, t=None):
+                return 0
+
+            def kill(self):
+                pass
+
         def btctl(*args):
             self.calls.append(args)
+            if args[0] == "remove" and self.remove_works:
+                self.bz.update(known=False, paired=False, bonded=False)
             if args[0] == "devices":
-                return f"Device {self.PAD} DualSense Wireless Controller\n" if seen else ""
+                return f"Device {self.PAD} My DS\n" if self.bz["known"] else ""
             if args[0] == "info":
-                return f"Paired: {'yes' if bonded else 'no'}\nBonded: {'yes' if bonded else 'no'}\n"
+                p, b = ("yes" if self.bz[k] else "no" for k in ("paired", "bonded"))
+                return f"Paired: {p}\nBonded: {b}\n" if self.bz["known"] else ""
             return ""
+        for t in (m.patch.object(self.P.time, "sleep", lambda s: None),
+                  m.patch.object(self.P.subprocess, "Popen", lambda *a, **k: FakeProc())):
+            t.start()
+            self.addCleanup(t.stop)
         self.P.btctl = btctl
+        self.P.adapter_addr = lambda: "AA:BB:CC:00:00:02"
+        self.P.marker_clear = lambda pad, ad: self.calls.append(("marker_clear", pad))
+        self.P.marker_set = lambda pad, ad: self.calls.append(("marker_set", pad))
 
     def test_slot_names(self):
         self.assertEqual(self.P.SLOT_NAMES["cross"], 2)
@@ -409,30 +429,40 @@ class PairSlotTest(unittest.TestCase):
         self.assertEqual(self.P.SLOT_NAMES["1"], 0)
 
     def test_dry_run_changes_nothing(self):
-        self.fake_btctl(True, True)
         self.assertTrue(self.P.pair_slot(self.PAD, 2, apply=False))
         self.assertEqual(self.calls, [])
         self.assertEqual(self.sent, [])
 
-    def test_pairs_with_an_agent_in_the_same_session(self):
-        self.fake_btctl(True, True)
+    def test_pairs_after_the_remove_with_an_agent_and_sets_the_marker(self):
         self.assertTrue(self.P.pair_slot(self.PAD, 2, apply=True))
-        self.assertIn(("remove", self.PAD), self.calls)
-        self.assertIn(("marker_clear", self.PAD), self.calls)
+        self.assertIn(("remove", self.PAD), self.calls)     # the fake ends unpaired if the remove came after the pair
         self.assertEqual(self.sent[:3], ["agent NoInputNoOutput", "default-agent", "scan on"])
-        self.assertIn(f"pair {self.PAD}", self.sent)
-        self.assertIn(f"trust {self.PAD}", self.sent)
+        self.assertLess(self.sent.index(f"pair {self.PAD}"), self.sent.index(f"trust {self.PAD}"))
+        self.assertLess(self.calls.index(("marker_clear", self.PAD)), self.calls.index(("marker_set", self.PAD)))
+
+    def test_a_failed_remove_stops_before_pairing(self):
+        self.remove_works = False                           # the old bond stays: success would be the old pairing
+        self.assertFalse(self.P.pair_slot(self.PAD, 2, apply=True))
+        self.assertEqual(self.sent, [])
+        self.assertNotIn(("marker_set", self.PAD), self.calls)
 
     def test_not_found_does_not_pair(self):
-        self.fake_btctl(False, False)
+        self.seen_in_scan = False
         self.assertFalse(self.P.pair_slot(self.PAD, 0, apply=True, wait=0))
         self.assertNotIn(f"pair {self.PAD}", self.sent)
 
-    def test_no_bond_is_a_failure(self):
-        self.fake_btctl(True, False)
+    def test_paired_but_not_bonded_is_a_failure(self):
+        self.outcome = ("yes", "no")                        # what BlueZ does without an agent in the session
         with self.m.patch.object(self.P.time, "monotonic", iter(range(0, 10000, 40)).__next__):   # the bond wait runs out at once
             self.assertFalse(self.P.pair_slot(self.PAD, 1, apply=True))
+        self.assertNotIn(("marker_set", self.PAD), self.calls)
 
+    def test_bluez_pads_goes_by_usb_id_not_by_name(self):
+        out = {"devices": "Device AA:BB:CC:00:00:01 My DS\nDevice AA:BB:CC:00:00:03 LG DSP7\nDevice AA:BB:CC:00:00:04 DualSense\n",
+               "AA:BB:CC:00:00:01": "Modalias: usb:v054Cp0CE6d0100", "AA:BB:CC:00:00:03": "Modalias: usb:v1D59p0001d0001",
+               "AA:BB:CC:00:00:04": ""}
+        self.P.btctl = lambda *a: out[a[0]] if a[0] == "devices" else out[a[1]]
+        self.assertEqual(self.P.bluez_pads(), ["AA:BB:CC:00:00:01"])
 
 if __name__ == "__main__":
     unittest.main()
@@ -442,6 +472,11 @@ class CliTest(unittest.TestCase):
     def run_cli(self, *args, env=None):
         e = {**os.environ, "PYTHONPATH": os.path.join(ROOT, "src"), **(env or {})}
         return subprocess.run([sys.executable, "-m", "dualsense_linux_tools", *args], capture_output=True, text=True, env=e)
+
+    def test_slot_refuses_a_bad_pad_address(self):
+        r = self.run_cli("pair", "--slot", "cross", "--pad", "AA:BB", "--apply")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not a Bluetooth address", r.stderr)
 
     def test_help_lists_commands(self):
         r = self.run_cli("--help")

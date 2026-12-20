@@ -53,6 +53,8 @@ def fetch_latest(url=INFO_URL, timeout=10):
 
 def parse_latest(data):
     out = {}
+    if not isinstance(data, dict):                           # not the format we know: no list rather than a crash
+        return out
     for k, v in data.items():
         if k.startswith("FwUpdate") and k.endswith("LatestVersion"):
             try:

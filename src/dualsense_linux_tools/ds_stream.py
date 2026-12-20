@@ -41,12 +41,12 @@ PW_TIMEOUT = 5   # s; `pw-cli ls Node` once hung for 47 min when a pad dropped, 
 
 
 def pw_ls_nodes():
-    """Output of `pw-cli ls Node`, or "" when it fails or hangs (a hung call must not stop the caller's loop)."""
+    """Output of `pw-cli ls Node`, or None when it fails or hangs (a hung call must not stop the caller's loop)."""
     try:
         return subprocess.run(["pw-cli", "ls", "Node"], capture_output=True, text=True, timeout=PW_TIMEOUT).stdout
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"pw-cli ls Node failed: {e}", flush=True)
-        return ""
+        return None
 
 
 def pw_run(*cmd):
@@ -58,8 +58,10 @@ def pw_run(*cmd):
 
 
 def pw_nodes():
-    """{node.name: (object id, node.description)} of the PipeWire nodes `pw-cli ls Node` lists."""
+    """{node.name: (object id, node.description)} of the PipeWire nodes `pw-cli ls Node` lists; None if it could not list."""
     out = pw_ls_nodes()
+    if out is None:
+        return None
     nodes, cur, desc = {}, None, ""
     for line in out.splitlines():
         m = re.match(r"\s*id (\d+),", line)
@@ -79,7 +81,11 @@ def ensure_sink(name=SINK, desc="DualSense (Bluetooth)", position="FL FR"):
     """Create a virtual output at runtime if the PipeWire config has not already provided it.
     An output of ours whose description is out of date (the pad was renamed) is recreated."""
     desc = desc.replace('"', "'")
-    old = pw_nodes().get(name)
+    nodes = pw_nodes()
+    if nodes is None:                                        # unknown, not "absent": creating now could make a second one
+        print(f"could not list PipeWire nodes: {name} not checked", flush=True)
+        return
+    old = nodes.get(name)
     if old:
         if old[1] == desc or not name.startswith("dualsense_bt_"):
             return
@@ -109,7 +115,7 @@ def pad_sinks(mac):
 
 def remove_sinks(keep_tags=()):
     """Destroy per-pad outputs (dualsense_bt_<tag>, dualsense_bt_4ch_<tag>) of pads not in keep_tags."""
-    out = pw_ls_nodes()
+    out = pw_ls_nodes() or ""
     cur = None
     for line in out.splitlines():
         m = re.match(r"\s*id (\d+),", line)
@@ -222,7 +228,7 @@ def apply_attenuation(mac=None):
     PS5's intensity setting. The pad forgets it when it powers off; the kernel never sets it."""
     c = load_config()
     r, t = c.get("rumble_attenuation", 0), c.get("trigger_attenuation", 0)
-    if not all(isinstance(v, int) and 0 <= v <= 7 for v in (r, t)):
+    if not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 7 for v in (r, t)):
         return
     try:
         p = subprocess.run(["dualsensectl", *(["-d", mac] if mac else []), "attenuation", str(r), str(t)],

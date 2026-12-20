@@ -315,9 +315,13 @@ SLOT_NAMES = {"triangle": 0, "circle": 1, "cross": 2, "square": 3, **{b: i for i
 SLOT_PAIR_WAIT = 120     # s to find the pad in pairing mode
 
 
+MAC_RE = re.compile(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}")
+
+
 def bluez_pads():
-    """Addresses of the DualSense pads BlueZ knows (paired or seen)."""
-    return [m.group(1) for m in re.finditer(r"Device ([0-9A-F:]{17}) .*(?:DualSense|DS)", btctl("devices"))]
+    """Addresses of the DualSense pads BlueZ knows, by their USB ID (names are user aliases: "DS Black", or anything)."""
+    macs = re.findall(r"Device ((?:[0-9A-F]{2}:){5}[0-9A-F]{2}) ", btctl("devices"))
+    return [m for m in macs if "v054Cp0CE6" in btctl("info", m)]
 
 
 def pair_slot(pad, slot, apply, wait=SLOT_PAIR_WAIT):
@@ -337,6 +341,9 @@ def pair_slot(pad, slot, apply, wait=SLOT_PAIR_WAIT):
     if adapter:
         marker_clear(pad, adapter)                           # BlueZ's key will come from this pairing, not from a USB write
     btctl("remove", pad)
+    if "Paired: yes" in btctl("info", pad):                 # the old bond is still there: a "success" later would mean nothing
+        print(f"could not remove BlueZ's pairing for {pad}; nothing paired")
+        return False
     print(f"Switch the pad off (hold PS ~10 s), then hold PS + {button} until the lightbar flashes quickly...", flush=True)
     p = subprocess.Popen(["bluetoothctl"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
 
@@ -371,6 +378,8 @@ def pair_slot(pad, slot, apply, wait=SLOT_PAIR_WAIT):
         p.kill()
     info = btctl("info", pad)
     if "Paired: yes" in info and "Bonded: no" not in info:
+        if adapter:
+            marker_set(pad, adapter)                         # BlueZ's key and the pad's agree: a cable plug must not re-key
         print(f"Paired into slot {button}. Press PS + {button} to connect.")
         return True
     print("pairing did not complete (no bond). Run it again, or pair over the cable with pair --install --force.")
@@ -395,6 +404,8 @@ def main():
     a = ap.parse_args()
     if a.slot:
         pad = (a.pad or "").upper()
+        if pad and not MAC_RE.fullmatch(pad):
+            sys.exit(f"--pad {a.pad!r} is not a Bluetooth address (AA:BB:CC:DD:EE:FF)")
         if not pad:
             try:
                 fd = os.open(find_usb_hidraw(a.device), os.O_RDWR)

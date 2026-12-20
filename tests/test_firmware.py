@@ -29,6 +29,8 @@ class FirmwareTest(unittest.TestCase):
     def test_parse_sony_list(self):
         self.assertEqual(F.parse_latest(LIST), {0x0004: 0x0630, 0x000B: 0x0630, 0x000E: 0x0641, 0x0044: 0x0217})
         self.assertEqual(F.parse_latest({"FwUpdateXYZLatestVersion": "0x1"}), {})
+        for odd in ([], "x", None, 3):                      # not the format we know: no list, no crash
+            self.assertEqual(F.parse_latest(odd), {})
 
     def test_verdicts(self):
         latest = F.parse_latest(LIST)

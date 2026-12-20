@@ -824,5 +824,23 @@ class LedBrightnessTest(unittest.TestCase):
             self.sent({"led_brightness": v}).assert_not_called()
 
 
+
+class PowerAttenuationTest(unittest.TestCase):
+    """ds-power sends the vibration strength at connect too, so it holds without ds-stream."""
+    def sent(self, conf):
+        import types
+        m = unittest.mock
+        with m.patch.object(DP, "load_config", return_value=conf), m.patch.object(DP, "ctl") as ctl:
+            DP.apply_attenuation(types.SimpleNamespace(run=True), "aa:bb:cc:11:22:33")
+        return ctl
+
+    def test_sends_the_saved_strength(self):
+        self.sent({"rumble_attenuation": 3, "trigger_attenuation": 1}).assert_called_once_with(
+            "attenuation", "3", "1", run=True, mac="aa:bb:cc:11:22:33")
+
+    def test_full_strength_and_bad_values_send_nothing(self):
+        for conf in ({}, {"rumble_attenuation": 0}, {"rumble_attenuation": 8}, {"rumble_attenuation": True}, {"trigger_attenuation": "2"}):
+            self.sent(conf).assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

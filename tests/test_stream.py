@@ -121,9 +121,18 @@ class PwTimeoutTests(unittest.TestCase):
     def test_a_hung_pw_cli_returns_empty_instead_of_blocking(self):
         import unittest.mock as m
         with m.patch.object(S.subprocess, "run", side_effect=S.subprocess.TimeoutExpired("pw-cli", S.PW_TIMEOUT)):
-            self.assertEqual(S.pw_ls_nodes(), "")
-            self.assertEqual(S.pw_nodes(), {})
+            self.assertIsNone(S.pw_ls_nodes())
+            self.assertIsNone(S.pw_nodes())                    # unknown, not "no nodes"
             S.remove_sinks()                                   # nothing to remove, and no exception
+
+    def test_no_sink_is_created_when_the_listing_failed(self):
+        import unittest.mock as m
+        with m.patch.object(S, "pw_ls_nodes", return_value=None), m.patch.object(S, "pw_run") as run:
+            S.ensure_sink("dualsense_bt_test", "x")
+        run.assert_not_called()
+        with m.patch.object(S, "pw_ls_nodes", return_value=""), m.patch.object(S, "pw_run") as run:
+            S.ensure_sink("dualsense_bt_test", "x")            # listed and absent: create it
+        self.assertEqual(run.call_args[0][:2], ("pw-cli", "create-node"))
 
 
 if __name__ == "__main__":

@@ -396,11 +396,11 @@ class Window(Adw.ApplicationWindow):
             try:
                 node = FW.pads().get(mac)
                 info = FW.read_info(node) if node else None
-            except (OSError, ValueError):
+            except Exception:                                # the button must come back whatever goes wrong
                 info = None
             try:
                 latest = FW.fetch_latest()
-            except (OSError, ValueError):
+            except Exception:
                 latest = None
             GLib.idle_add(done, info, latest)
 
@@ -412,8 +412,9 @@ class Window(Adw.ApplicationWindow):
                 self.toast("Could not reach Sony's update server")
             else:
                 self._fw_verdict[mac] = f"Update version 0x{info['update']:04X}: {FW.verdict(info, latest)}"
-                self.r_fw.set_subtitle(f"{self.app.fw.get(mac) or '–'}\n{self._fw_verdict[mac]}")
-                self.r_fw.set_subtitle_lines(0)
+                if mac == self.app.sel:                      # the user may have picked another pad meanwhile
+                    self.r_fw.set_subtitle(f"{self.app.fw.get(mac) or '–'}\n{self._fw_verdict[mac]}")
+                    self.r_fw.set_subtitle_lines(0)
             return False
         threading.Thread(target=work, daemon=True).start()
 
