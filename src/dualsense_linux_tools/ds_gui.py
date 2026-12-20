@@ -300,7 +300,7 @@ class Tray:
 # ------------------------------------------------------------------ window
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="DualSense Control", default_width=640, default_height=760)
+        super().__init__(application=app, title="DualSense Control", default_width=900, default_height=760)
         self.app, self.conf, self._busy = app, load_conf(), False
         self._fw_verdict = {}                                # pad -> result of the last "Check for update"
         self.toasts = Adw.ToastOverlay()
@@ -330,7 +330,9 @@ class Window(Adw.ApplicationWindow):
         view.add_bottom_bar(bar)
         self.toasts.set_child(view)
         self.set_content(self.toasts)
-        cond = Adw.BreakpointCondition.parse("max-width: 520sp")
+        # The header (pad dropdown, the four tab labels, menu, window buttons) needs ~880 px; narrower than that the tab
+        # labels were cut, so below it the tabs move to a bar at the bottom instead.
+        cond = Adw.BreakpointCondition.parse("max-width: 880sp")
         bp = Adw.Breakpoint.new(cond)
         bp.add_setter(bar, "reveal", True)
         bp.add_setter(switcher, "visible", False)
