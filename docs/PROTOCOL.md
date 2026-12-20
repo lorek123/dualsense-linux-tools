@@ -120,8 +120,12 @@ The mic is mono (L = R).
 [138..141] CRC32 LE over bytes 0..137 with 0xA2 prepended
 ```
 Send about 93.75 reports per second. The pad plays them on its two voice-coil actuators. Square waves and bursts feel
-much stronger than sines; frequency (60-200 Hz) barely matters. Strong haptics shake the built-in speaker
-(see section 6).
+much stronger than sines. Frequency: an early test found little difference between 60 and 200 Hz; a later sweep
+(white pad, Bluetooth, 1 s sines at 0.9 of full scale on ch 3/4, `direct_max` 127) felt strongest at 60 Hz and weaker
+at each step through 100, 150, 200 and 300 Hz, and every one of them was audible from the pad. With music (20 s of
+a song at 0.6 playback volume, speaker on, `haptics_max` 25), a 130 Hz low-pass for the derived haptics felt stronger
+and hummed less than the old 250 Hz; `ds-stream`'s default `haptics_cutoff` is 130 since. Strong haptics shake
+the built-in speaker (see section 6).
 
 ---
 
@@ -149,19 +153,23 @@ much stronger than sines; frequency (60-200 Hz) barely matters. Strong haptics s
 * **Speaker preamp gain** (output report, `valid_flag1` bit 7, `audio_control2` bits 0-2): `hid-playstation` sets 2
   (+6 dB) on USB when no headphone is plugged in; over Bluetooth nobody sets it, so it stays at 0 and the speaker is
   quiet. By ear (black pad, Bluetooth, volume 255, a quiet 1 kHz tone at 0.1 of full scale, 2 s each): gain 0, 2 and 4
-  gave a clear step each, none distorted or buzzed. Values above 4 and loud material were **not tested**. `ds-stream`
+  gave a clear step each, none distorted or buzzed. With music (20 s of a song at 0.6 playback, white pad) gain 4 was
+  not clearly louder than 2 and did not distort either; values above 4 were **not tested**. Over USB the 63-byte 0x02
+  report with only this field enabled was accepted and changed nothing else (lightbar, player and mute LEDs). `ds-stream`
   sends `speaker_gain` (default 2) at every connect.
 * **Vibration attenuation** (output report, `valid_flag1` bit 6, `reduce_motor_power` at common offset 36: bits 0-2
   rumble, bits 4-6 trigger vibration; 0 = full, 7 = weakest; `dualsensectl attenuation R T`). The kernel never sets it.
   On the white pad over Bluetooth, a 1 s kernel FF_RUMBLE at a fixed 0x6000 felt weaker at each of 0, 3 and 7, and almost
-  unnoticeable at 7. Trigger vibration and the audio haptics that `ds-stream` sends were **not tested**. Strength
+  unnoticeable at 7. It also weakens the audio haptics `ds-stream` sends (direct 60 Hz buzz, 0 vs 7: weaker). Trigger
+  vibration (R2, `vibration` effect at amplitude 8): only slightly weaker at 3 and 7, and the trigger rattled a lot. Strength
   ceiling, same pad: kernel FF_RUMBLE at 0xFFFF felt about as strong as `ds-stream` direct haptics (150 Hz, 0.9 of full
   scale on ch 3/4) at `direct_max` 127, and clearly stronger than at 50; the rumble rattled a bit more. Attenuation 0 is
   already full strength: there is nothing above it. `ds-stream`
   sends `rumble_attenuation`/`trigger_attenuation` (default 0) at every connect.
 * **Headphone jack over Bluetooth:** the input report's `status[1]` bit 0 (headphone) and bit 1 (mic) are there over
   Bluetooth too, but the kernel reads them only on USB. `ds-stream` follows bit 0 itself (`route_auto`, default on):
-  report header `D6`/`D3` and `dualsensectl speaker headphone|internal`. Checked with a headset on the black pad over Bluetooth: one switch per plug and unplug after a 0.3 s settle time (without it, plugging in bounced in/out/in within a second). Whether sound then really comes out of the headset was not listened to.
+  report header `D6`/`D3` and `dualsensectl speaker headphone|internal`. Checked with a headset on the black pad over Bluetooth: one switch per plug and unplug after a 0.3 s settle time (without it, plugging in bounced in/out/in within a second). A quiet tone came out of the headset while it was plugged in and out of the speaker after unplugging. On USB the
+  stream follows the jack too (one switch each way).
 * A single-frame variant `0x36` (398 B; speaker header `0x93`/`0x96` at byte 77) also works; layout in
   `bt_speaker_test.py` (**not verified as thoroughly**).
 * Cross-check against [ulti/dualsense-bluetooth-audio-haptics-demo](https://github.com/ulti/dualsense-bluetooth-audio-haptics-demo) (browser code, read only): same 0x39 layout, `[140]` = `0x13|0xC0` speaker / `0x16|0xC0` headset, same CRC and pacing. Two differences: it sends haptics block tag `0xD0` (instead of `0xD2`) when the haptics are silent, and uses buffer depth 64 where we use 128. Tested the tag by ear on one pad (speaker, volume 255, depth 128): 10 s of silence with `0xD2` and with `0xD0` were both silent, and a 2 s quiet 1 kHz tone with each tag was heard clearly and sounded the same. No audible difference, so we keep `0xD2`; power use and hiss at higher gain were **not measured**. Buffer depth 64 vs 128 tested by ear (3 s quiet tone each, idle system, one pad): same, no dropouts. Not tested under CPU load or with real music; we keep 128 (the value measured best earlier) and did not measure latency.

@@ -81,6 +81,7 @@ Written by the app to `~/.config/dualsense-linux-tools/config.json` and read by 
 | `route_auto` | true | follow the pad's headphone jack (speaker when nothing is plugged in), on Bluetooth too |
 | `headphone` | false | with `route_auto` false: route audio to the headphone jack instead of the speaker |
 | `amp`, `haptics_gain`, `haptics_max`, `direct_max` | 0.9, 3.0, 25, 50 | audio level and haptics strength |
+| `haptics_cutoff` | 130 | Hz: haptics derived from the audio take only what is below this (the actuators are strongest at the low end) |
 | `lightbars` | unset | `{"AA:BB:...": [R, G, B, brightness]}` per pad (lower-case address), applied when the pad connects and restored after idle dimming; `lightbar` is the fallback for pads without an entry |
 | `host_names` | unset | `{"AA:BB:...": "PS5"}`: names for hosts in the Status page's host order (this PC is always "this PC") |
 

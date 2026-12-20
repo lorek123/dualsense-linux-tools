@@ -441,7 +441,8 @@ def main():
     ap.add_argument("--no-haptics", action="store_true", help="speaker only")
     ap.add_argument("--gain", type=float, default=cfg.get("haptics_gain", 3.0), help="haptics gain before clipping (strong haptics make the speaker sound underwater)")
     ap.add_argument("--max", type=int, default=cfg.get("haptics_max", 25), help="haptics max amplitude 1..127 (>~40 muffles the speaker)")
-    ap.add_argument("--cutoff", type=float, default=250.0)
+    ap.add_argument("--cutoff", type=float, default=float(cfg.get("haptics_cutoff", 130.0)),
+                    help="low-pass Hz for the haptics derived from the audio (the actuators are strongest at the low end)")
     ap.add_argument("--depth", type=int, default=128)
     ap.add_argument("--preroll", type=int, default=6)
     ap.add_argument("--idle", type=float, default=1.0, help="seconds of silence before sending stops")
