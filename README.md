@@ -76,7 +76,9 @@ Written by the app to `~/.config/dualsense-linux-tools/config.json` and read by 
 | `auto_pair_usb` | false | pair a not-yet-paired pad automatically when it is plugged in |
 | `mic_muted_default` | true | mic stream off and mute LED lit at connect; over USB the sound card's capture is switched off |
 | `speaker_volume` | 255 | 0-255, sent to the pad at every connect |
-| `headphone` | false | route audio to the headphone jack instead of the speaker |
+| `speaker_gain` | 2 | the pad's speaker preamp, 0-7, sent at every connect (2 is what the kernel uses on USB; over Bluetooth nothing set it before) |
+| `route_auto` | true | follow the pad's headphone jack (speaker when nothing is plugged in), on Bluetooth too |
+| `headphone` | false | with `route_auto` false: route audio to the headphone jack instead of the speaker |
 | `amp`, `haptics_gain`, `haptics_max`, `direct_max` | 0.9, 3.0, 25, 50 | audio level and haptics strength |
 | `lightbars` | unset | `{"AA:BB:...": [R, G, B, brightness]}` per pad (lower-case address), applied when the pad connects and restored after idle dimming; `lightbar` is the fallback for pads without an entry |
 | `host_names` | unset | `{"AA:BB:...": "PS5"}`: names for hosts in the Status page's host order (this PC is always "this PC") |

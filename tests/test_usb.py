@@ -695,5 +695,32 @@ class UsbMuteTest(unittest.TestCase):
             DP.usb_capture(2, True)
 
 
+class SpeakerGainTest(unittest.TestCase):
+    def test_bluetooth_report_sets_only_the_preamp_and_has_a_valid_crc(self):
+        import zlib
+        r = DP.speaker_gain_report(2, bluetooth=True)
+        self.assertEqual((len(r), r[0], r[2]), (78, 0x31, 0x10))
+        self.assertEqual(r[3 + 1], 0x80)                                       # valid_flag1: audio_control2 only
+        self.assertEqual(r[3 + 37], 2)
+        self.assertEqual(sum(1 for i, b in enumerate(r[:74]) if b and i not in (0, 2, 4, 40)), 0)
+        self.assertEqual(int.from_bytes(r[74:], "little"), zlib.crc32(b"\xa2" + r[:74]))
+
+    def test_usb_report_and_clamping(self):
+        r = DP.speaker_gain_report(9, bluetooth=False)
+        self.assertEqual((len(r), r[0], r[1 + 1], r[1 + 37]), (63, 0x02, 0x80, 7))
+        self.assertEqual(DP.speaker_gain_report(-1, bluetooth=False)[38], 0)
+
+    def test_send_finds_the_pad_and_reports_failure(self):
+        m = unittest.mock
+        with tempfile.TemporaryDirectory() as d:
+            node = os.path.join(d, "hidraw-bt")
+            open(node, "wb").close()
+            with m.patch.object(DP, "bt_pads", return_value={"aa:bb:cc:11:22:33": node}), m.patch.object(DP, "usb_pads", return_value={}):
+                self.assertTrue(DP.send_speaker_gain("AA:BB:CC:11:22:33", 2))
+                with open(node, "rb") as f:
+                    self.assertEqual(f.read(), DP.speaker_gain_report(2, bluetooth=True))
+                self.assertFalse(DP.send_speaker_gain("aa:bb:cc:44:55:66", 2))
+
+
 if __name__ == "__main__":
     unittest.main()

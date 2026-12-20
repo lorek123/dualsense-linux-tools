@@ -144,7 +144,16 @@ much stronger than sines; frequency (60-200 Hz) barely matters. Strong haptics s
 * **Buffer depth byte [5..8]:** 32 = choppy, 48/96 = better, 128 = best.
 * **Route/volume** are set separately: `dualsensectl speaker internal|headphone`, `dualsensectl volume N`. The
   internal speaker is quiet: use volume ~200. A plugged headset mutes the internal speaker in hardware. The first
-  send after switching route was silent once; a resend worked (**not investigated**).
+  send after switching route was silent once; a resend worked (**not investigated**). `dualsensectl volume N` maps
+  255 to speaker volume `0x64`, the top of the range the PS5 uses (`0x3d`-`0x64`); headphone volume gets `N * 0x7f / 255`.
+* **Speaker preamp gain** (output report, `valid_flag1` bit 7, `audio_control2` bits 0-2): `hid-playstation` sets 2
+  (+6 dB) on USB when no headphone is plugged in; over Bluetooth nobody sets it, so it stays at 0 and the speaker is
+  quiet. By ear (black pad, Bluetooth, volume 255, a quiet 1 kHz tone at 0.1 of full scale, 2 s each): gain 0, 2 and 4
+  gave a clear step each, none distorted or buzzed. Values above 4 and loud material were **not tested**. `ds-stream`
+  sends `speaker_gain` (default 2) at every connect.
+* **Headphone jack over Bluetooth:** the input report's `status[1]` bit 0 (headphone) and bit 1 (mic) are there over
+  Bluetooth too, but the kernel reads them only on USB. `ds-stream` follows bit 0 itself (`route_auto`, default on):
+  report header `D6`/`D3` and `dualsensectl speaker headphone|internal`. Checked with a headset on the black pad over Bluetooth: one switch per plug and unplug after a 0.3 s settle time (without it, plugging in bounced in/out/in within a second). Whether sound then really comes out of the headset was not listened to.
 * A single-frame variant `0x36` (398 B; speaker header `0x93`/`0x96` at byte 77) also works; layout in
   `bt_speaker_test.py` (**not verified as thoroughly**).
 * Cross-check against [ulti/dualsense-bluetooth-audio-haptics-demo](https://github.com/ulti/dualsense-bluetooth-audio-haptics-demo) (browser code, read only): same 0x39 layout, `[140]` = `0x13|0xC0` speaker / `0x16|0xC0` headset, same CRC and pacing. Two differences: it sends haptics block tag `0xD0` (instead of `0xD2`) when the haptics are silent, and uses buffer depth 64 where we use 128. Tested the tag by ear on one pad (speaker, volume 255, depth 128): 10 s of silence with `0xD2` and with `0xD0` were both silent, and a 2 s quiet 1 kHz tone with each tag was heard clearly and sounded the same. No audible difference, so we keep `0xD2`; power use and hiss at higher gain were **not measured**. Buffer depth 64 vs 128 tested by ear (3 s quiet tone each, idle system, one pad): same, no dropouts. Not tested under CPU load or with real music; we keep 128 (the value measured best earlier) and did not measure latency.

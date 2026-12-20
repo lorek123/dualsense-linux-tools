@@ -11,7 +11,7 @@ buttons, triggers and sticks moved past the threshold count as activity.
   idle > --off-after     : dualsensectl power-off (press PS to wake)
 Dry-run by default; pass --run to act. --off-after 0 disables power-off.
 """
-import argparse, ctypes, glob, os, select, signal, socket, subprocess, sys, threading, time
+import argparse, ctypes, glob, os, select, signal, socket, subprocess, sys, threading, time, zlib
 
 from .paths import runtime_dir
 
@@ -371,6 +371,46 @@ def mute_mic(a, usb=False, mac=None, card=None):
             ctl_cmd = ["wpctl", "set-mute", str(node), "1"]
             print("  $", *ctl_cmd, flush=True)
             subprocess.run(ctl_cmd, check=False)
+
+
+SPEAKER_GAIN_DEFAULT = 2   # the speaker preamp gain hid-playstation sets on USB (+6 dB); nothing sets it over Bluetooth
+
+
+def speaker_gain_report(gain, bluetooth):
+    """An output report that sets only the speaker preamp gain (audio_control2 bits 0-2, enabled by valid_flag1 bit 7) and
+    leaves everything else as it is. Bluetooth: 0x31, 78 bytes with CRC; USB: 0x02, 63 bytes."""
+    g = max(0, min(7, int(gain)))
+    if bluetooth:
+        r, c = bytearray(78), 3
+        r[0], r[2] = 0x31, 0x10                              # report id, fixed tag (as the kernel sends it)
+    else:
+        r, c = bytearray(63), 1
+        r[0] = 0x02
+    r[c + 1] = 0x80                                          # valid_flag1: audio_control2
+    r[c + 37] = g                                            # audio_control2, after reduce_motor_power (36)
+    if bluetooth:
+        r[74:78] = zlib.crc32(b"\xa2" + bytes(r[:74])).to_bytes(4, "little")
+    return bytes(r)
+
+
+def send_speaker_gain(mac, gain):
+    """Send the preamp gain to one pad (Bluetooth or cable). True when it was written."""
+    mac = mac.lower()                                        # both lookups key on the lower-case address
+    node, bluetooth = bt_pads().get(mac), True
+    if not node:
+        d = usb_pads().get(mac)
+        node, bluetooth = (usb_hidraw_of(d) if d else None), False
+    if not node:
+        return False
+    try:
+        fd = os.open(node, os.O_WRONLY)
+        try:
+            os.write(fd, speaker_gain_report(gain, bluetooth))
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    return True
 
 
 REASSERT_DELAY = 0.3     # s after a press: hid-playstation sends its own mic-mute bit and LED at once, ours must come later

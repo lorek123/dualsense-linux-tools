@@ -24,7 +24,7 @@ CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/
 CONF = os.path.join(CONF_DIR, "config.json")
 RUNTIME = runtime_dir()
 DEFAULTS = {"dim_after": 60, "off_after": 600, "haptics_max": 25, "haptics_gain": 3.0, "direct_max": 50,
-            "amp": 0.9, "headphone": False, "prefer_usb": True, "auto_pair_usb": False, "speaker_volume": 255,
+            "amp": 0.9, "headphone": False, "route_auto": True, "speaker_gain": 2, "prefer_usb": True, "auto_pair_usb": False, "speaker_volume": 255,
             "mic_muted_default": True}
 EFFECTS = [
     ("Off", "off", []),
@@ -398,9 +398,9 @@ class Window(Adw.ApplicationWindow):
     def page_audio(self):
         p = Adw.PreferencesPage()
         g = Adw.PreferencesGroup(title="Output on the controller")
-        self.route = Adw.ComboRow(title="Route", subtitle="A plugged-in headset mutes the internal speaker",
-                                  model=Gtk.StringList.new(["Internal speaker", "Headphone jack"]))
-        self.route.set_selected(1 if self.conf["headphone"] else 0)
+        self.route = Adw.ComboRow(title="Route", subtitle="Automatic follows the headphone jack, like a PS5; a plugged-in headset mutes the internal speaker",
+                                  model=Gtk.StringList.new(["Automatic", "Internal speaker", "Headphone jack"]))
+        self.route.set_selected(0 if self.conf.get("route_auto", True) else 2 if self.conf["headphone"] else 1)
         self.route.connect("notify::selected", self.on_route)
         g.add(self.route)
         vol = Adw.ActionRow(title="Volume", subtitle="Saved, and re-sent whenever the controller connects. The built-in speaker is quiet; 255 is a good start")
@@ -413,6 +413,11 @@ class Window(Adw.ApplicationWindow):
         self.vol.connect("value-changed", self.on_volume)
         vol.add_suffix(self.vol)
         g.add(vol)
+        self.preamp = Adw.SpinRow(title="Speaker preamp (in the controller, 0-7)",
+                                  subtitle="2 is what Linux uses on USB; over Bluetooth nothing set it before, so the speaker was quiet",
+                                  adjustment=Gtk.Adjustment(value=self.conf.get("speaker_gain", 2), lower=0, upper=7, step_increment=1))
+        self.preamp.connect("notify::value", self.on_preamp)
+        g.add(self.preamp)
         test = Gtk.Button(label="Play test tone", valign=Gtk.Align.CENTER)
         test.connect("clicked", self.on_test_tone)
         row = Adw.ActionRow(title="Test", subtitle="Plays a 1 second tone to the DualSense output (Bluetooth or USB)")
@@ -450,12 +455,14 @@ class Window(Adw.ApplicationWindow):
     def on_route(self, row, _):
         if self._busy:
             return
-        hp = row.get_selected() == 1
-        self.conf["headphone"] = hp
+        auto, hp = row.get_selected() == 0, row.get_selected() == 2
+        self.conf["route_auto"] = auto
+        if not auto:
+            self.conf["headphone"] = hp
+            self.ctl_all("speaker", "headphone" if hp else "internal")
         save_conf(self.conf)
-        self.ctl_all("speaker", "headphone" if hp else "internal")
         run_bg("systemctl", "--user", "restart", "ds-stream.service",
-               then=lambda r: self.toast("Routed to " + ("headphones" if hp else "speaker")))
+               then=lambda r: self.toast("Route follows the jack" if auto else "Routed to " + ("headphones" if hp else "speaker")))
 
     def on_volume(self, scale):
         if self._vol_timer:
@@ -468,6 +475,15 @@ class Window(Adw.ApplicationWindow):
         save_conf(self.conf)
         self.ctl_all("volume", str(v))
         return False
+
+    def on_preamp(self, row, _):
+        if self._busy:
+            return
+        g = int(row.get_value())
+        self.conf["speaker_gain"] = g
+        save_conf(self.conf)
+        sent = [m for m in self.app.pads if DP.send_speaker_gain(m, g)]
+        self.toast(f"Speaker preamp {g}" + ("" if sent else " saved (no controller connected)"))
 
     def on_test_tone(self, *_):
         """Play a 1 s tone to the virtual output, so it exercises the same path apps use (Bluetooth or USB)."""

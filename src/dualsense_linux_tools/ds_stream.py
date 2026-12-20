@@ -10,7 +10,7 @@ Route/volume are separate: dualsensectl speaker internal|headphone; dualsensectl
 Default is a dry run (encodes, does not write). --send writes to the Bluetooth hidraw node.
 --wav FILE uses a WAV file as the source instead of PipeWire (testing). Stop with Ctrl-C.
 """
-import argparse, collections, os, re, signal, subprocess, sys, threading, time, wave
+import argparse, collections, os, re, select, signal, subprocess, sys, threading, time, wave
 import numpy as np
 from math import gcd
 from scipy.signal import butter, sosfilt, sosfilt_zi, resample_poly
@@ -196,6 +196,79 @@ def apply_speaker_volume(mac=None):
         print(f"speaker volume {vol} " + ("sent" if r.returncode == 0 else f"failed (exit {r.returncode})"), flush=True)
 
 
+def jack_state(d):
+    """Headphone plugged into the pad's jack, from one input report (status[1] bit 0): True/False, or None when the report
+    carries no status (a Bluetooth microphone frame, another report). Bluetooth 0x31 state reports and USB 0x01 both have it;
+    hid-playstation reads it only on USB."""
+    if len(d) == 78 and d[0] == 0x31 and d[1] & 0x0F == 1:
+        return bool(d[55] & 0x01)
+    if len(d) == 64 and d[0] == 0x01:
+        return bool(d[54] & 0x01)
+    return None
+
+
+def set_route(a, mac, headphone, bluetooth):
+    """Follow the jack: the stream's own header/channels at once; over Bluetooth also the pad's output path (on USB the kernel
+    switches it itself when the jack changes)."""
+    a.headphone = headphone
+    print("jack: " + ("headphone plugged in, output to the jack" if headphone else "no headphone, output to the speaker"), flush=True)
+    if bluetooth:
+        try:
+            subprocess.run(["dualsensectl", *(["-d", mac] if mac else []), "speaker", "headphone" if headphone else "internal"],
+                           capture_output=True, timeout=10, check=False)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"speaker route failed: {e}", flush=True)
+
+
+JACK_SETTLE = 0.3          # s the jack bit must stay the same before the route follows (a plug bounces in/out/in while it goes in)
+
+
+def jack_watch(a, mac, nodes, stop):
+    """Read the pad's input reports (next to ds_power and the kernel: hidraw gives every reader a copy) and call set_route when
+    the headphone state changes and has stayed so for JACK_SETTLE. `nodes()` -> (hidraw node or None, is it Bluetooth)."""
+    last, cand, since = None, None, 0.0
+    while not stop.is_set():
+        node, bluetooth = nodes()
+        try:
+            fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK) if node else None
+        except OSError:
+            fd = None
+        if fd is None:
+            stop.wait(1.0)
+            continue
+        try:
+            while not stop.is_set():
+                if not select.select([fd], [], [], 0.5)[0]:
+                    if not os.path.exists(node):
+                        break
+                    continue
+                try:
+                    d = os.read(fd, 128)
+                except OSError:
+                    break
+                hp = jack_state(d)
+                if hp is None:
+                    continue
+                now = time.monotonic()
+                if hp != cand:
+                    cand, since = hp, now
+                if cand != last and (last is None or now - since >= JACK_SETTLE):   # the first reading counts at once
+                    last = cand
+                    set_route(a, mac, cand, bluetooth)
+        finally:
+            os.close(fd)
+        last = cand = None                                   # another link: re-apply what the jack says
+
+
+def apply_speaker_gain(mac=None):
+    """Send the speaker preamp gain saved in the config (0-7, default 2 = what the kernel uses on USB). The pad starts at 0
+    over Bluetooth, which is why its speaker is so quiet there; it forgets the value when it powers off."""
+    g = load_config().get("speaker_gain", DP.SPEAKER_GAIN_DEFAULT)
+    if not (isinstance(g, int) and 0 <= g <= 7) or not mac:
+        return
+    print(f"speaker preamp gain {g} " + ("sent" if DP.send_speaker_gain(mac, g) else "failed"), flush=True)
+
+
 def reassert_mute_led(mac=None):
     """Set the pad's mute LED to the state ds_power recorded for it. The pad's own USB/audio set-up right after a cable
     goes in can clear the LED that ds_power lit a moment earlier."""
@@ -344,6 +417,8 @@ def main():
     ap.add_argument("--exit-when-gone", action="store_true", help="with --pad: exit after the pad has been gone for 10 s (--all restarts it)")
     ap.add_argument("--wav", help="use this WAV as the source (testing)")
     ap.add_argument("--headphone", action="store_true", default=bool(cfg.get("headphone", False)))
+    ap.add_argument("--no-auto-route", dest="auto_route", action="store_false", default=bool(cfg.get("route_auto", True)),
+                    help="keep --headphone/the config route instead of following the pad's headphone jack")
     ap.add_argument("--amp", type=float, default=cfg.get("amp", 0.9), help="audio gain into the encoder")
     ap.add_argument("--no-audio", action="store_true", help="haptics only (silent speaker)")
     ap.add_argument("--no-haptics", action="store_true", help="speaker only")
@@ -392,6 +467,14 @@ def main():
         if a.sink4:
             threading.Thread(target=reader_pw, args=(q4, sink4_name, stop, 4), daemon=True).start()
     pend_d = None
+    if a.send and a.auto_route:
+        def nodes():
+            bt = pad_hidraw()
+            if bt:
+                return bt, True
+            d = DP.usb_pads().get(mac) if mac else None
+            return (DP.usb_hidraw_of(d) if d else None), False
+        threading.Thread(target=jack_watch, args=(a, mac, nodes, stop), daemon=True).start()
     signal.signal(signal.SIGINT, lambda *_: (stop.set(), WAKE.set()))
 
     silent_op, silent_hap = pcm_to_opus(lib, enc, np.zeros((OUT_FRAMES, 2)), 1.0), bytes(128)
@@ -445,6 +528,7 @@ def main():
                 link = "usb" if usb_present(mac) else pad_hidraw()      # pad (re)appeared: it forgets its volume at power-off
                 if link and link != last_link:
                     apply_speaker_volume(mac)
+                    apply_speaker_gain(mac)
                     reassert_mute_led(mac)
                 last_link = link
                 if a.exit_when_gone:

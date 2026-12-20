@@ -30,5 +30,74 @@ class PeakTests(unittest.TestCase):
         self.assertEqual(S.to_float(x).tolist(), [[0.5, -1.0]])
 
 
+class JackRouteTests(unittest.TestCase):
+    """The pad reports its headphone jack in status[1] bit 0; the stream follows it (the kernel does so only on USB)."""
+
+    def bt(self, tag=1, hp=False):
+        d = bytearray(78)
+        d[0], d[1] = 0x31, 0x50 | tag
+        d[55] = 0x01 if hp else 0x00
+        return bytes(d)
+
+    def usb(self, hp=False):
+        d = bytearray(64)
+        d[0], d[54] = 0x01, 0x01 if hp else 0x00
+        return bytes(d)
+
+    def test_jack_state_from_both_transports(self):
+        self.assertTrue(S.jack_state(self.bt(hp=True)))
+        self.assertFalse(S.jack_state(self.bt(hp=False)))
+        self.assertTrue(S.jack_state(self.usb(hp=True)))
+        self.assertFalse(S.jack_state(self.usb(hp=False)))
+        self.assertIsNone(S.jack_state(self.bt(tag=2, hp=True)))     # a microphone frame carries no status
+        self.assertIsNone(S.jack_state(bytes(10)))
+
+    def test_set_route_switches_the_pad_only_over_bluetooth(self):
+        import types
+        import unittest.mock as m
+        a = types.SimpleNamespace(headphone=False)
+        with m.patch.object(S.subprocess, "run") as run:
+            S.set_route(a, "aa:bb:cc:11:22:33", True, bluetooth=True)
+            self.assertTrue(a.headphone)
+            self.assertEqual(run.call_args[0][0], ["dualsensectl", "-d", "aa:bb:cc:11:22:33", "speaker", "headphone"])
+            run.reset_mock()
+            S.set_route(a, "aa:bb:cc:11:22:33", False, bluetooth=False)
+            self.assertFalse(a.headphone)
+            run.assert_not_called()
+
+    def test_watch_follows_changes_only(self):
+        self.run_watch([(False, 0.05), (False, 0.05), (True, 0.05, 2), (True, 0.05), (True, 0.05), (False, 0.05)], settle=0,
+                       expect=[(False, True), (True, True), (False, True)])
+
+    def test_a_bouncing_plug_switches_once(self):
+        self.run_watch([(False, 0.05), (True, 0.02), (False, 0.02), (True, 0.02), (True, 0.2), (True, 0.2), (True, 0.05)],
+                       settle=0.3, expect=[(False, True), (True, True)])
+
+    def run_watch(self, steps, settle, expect):
+        import tempfile
+        import threading
+        import time
+        import types
+        import unittest.mock as m
+        with tempfile.TemporaryDirectory() as d:
+            fifo = os.path.join(d, "hidraw")
+            os.mkfifo(fifo)
+            a, stop, seen = types.SimpleNamespace(headphone=False), threading.Event(), []
+            with m.patch.object(S, "set_route", side_effect=lambda a, mac, hp, bt: seen.append((hp, bt))), \
+                    m.patch.object(S, "JACK_SETTLE", settle):
+                t = threading.Thread(target=S.jack_watch, args=(a, None, lambda: (fifo, True), stop), daemon=True)
+                t.start()
+                w = os.open(fifo, os.O_WRONLY)
+                try:
+                    for step in steps:
+                        os.write(w, self.bt(tag=step[2] if len(step) > 2 else 1, hp=step[0]))
+                        time.sleep(step[1])
+                finally:
+                    stop.set()
+                    os.close(w)
+                t.join(3)
+            self.assertEqual(seen, expect)
+
+
 if __name__ == "__main__":
     unittest.main()
