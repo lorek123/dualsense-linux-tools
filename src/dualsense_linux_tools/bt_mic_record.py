@@ -44,7 +44,8 @@ def main():
     ap.add_argument("--keepalive", type=float, default=2.0, help="re-send the mic-enable packet every N seconds (0 = off); without it the controller stops the mic stream after ~7-15 s")
     ap.add_argument("--raw-out", help="also save the accepted 78-byte reports (for offline decode experiments)")
     ap.add_argument("--volume", type=int, default=160,
-                    help="controller mic volume 0-255 (120-200 were indistinguishable in noisy WER tests)")
+                    help="controller mic volume: 0-64 (higher acts as 64; below ~40 the pad gates quiet input to silence); "
+                         "default 160 = the maximum")
     ap.add_argument("--channels", type=int, choices=[1, 2], default=1, help="decoder channels")
     ap.add_argument("--mode", choices=["chat", "asr", "both"], default="chat",
                     help="dualsensectl microphone-mode; measured with TTS->speaker->mic->STT: chat/120 "

@@ -141,7 +141,7 @@ then motion sensors and touch points; `[74..77]` CRC.
 
 ## 4. Enabling the microphone over Bluetooth
 
-1. `dualsensectl microphone on`, `microphone-volume N` (0-255), `microphone-mode chat|asr|both`.
+1. `dualsensectl microphone on`, `microphone-volume N` (0-255 accepted, 0-64 effective: see below), `microphone-mode chat|asr|both`.
 2. Send a 142-byte output report `0x32` with `[0]=32 [2]=91 [3]=01 [4]=0b11` (`0b10` = off), CRC at 138..141.
 3. **Re-send step 2 about every 2 seconds.** Without it the stream silently stops (exact zero samples) after
    roughly 7 to 15 seconds and never resumes. The cause is **not investigated** (a firmware timeout is the
@@ -198,6 +198,12 @@ the built-in speaker (see section 6).
   not clearly louder than 2 and did not distort either; values above 4 were **not tested**. Over USB the 63-byte 0x02
   report with only this field enabled was accepted and changed nothing else (lightbar, player and mute LEDs). `ds-stream`
   sends `speaker_gain` (default 2) at every connect.
+* **Mic volume** (common byte 6, `valid_flag0` bit 6; black pad over Bluetooth, own mic, chat mode, a steady 1 kHz tone
+  from the PC's speakers at 30 cm, 3 s per value, swept from 255 down to 0): 64-255 all about -20 dBFS RMS, so the field
+  tops out at 0x40 as the kernel says (an earlier "120-200 indistinguishable" fits); 56 -26, 48 -32, 40 -38 dBFS, about
+  0.75 dB per step; 32 and 0 exact zeros, 16 nearly so (-74 dBFS). The pad appears to gate quiet input to digital
+  silence (the expected level at 32 is about -44 dBFS), which also explains the exact zeros in silent stretches of
+  other recordings. A louder tone clipped at every value from 64 up; an upward sweep gave silence at 0-32 as well.
 * **Headset microphone over Bluetooth** (black pad, headset with mic in the jack: input `status[1]` bits 0 and 1 both
   set). In the normal setup, with `ds-stream` running and the output routed to the jack, the Bluetooth mic stream
   carries the **headset mic without anything forced**: with the pad under a cushion and only the headset capsule
