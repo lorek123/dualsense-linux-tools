@@ -451,6 +451,37 @@ def set_usb_mute(a, mac, card, muted):
     threading.Timer(REASSERT_DELAY, reassert_pad_mute, args=(a, mac, muted)).start()
 
 
+MIC_STREAM_GAP = 1.0     # s without a Bluetooth mic frame after which the stream counts as ended
+
+
+class MicStream:
+    """Notices the end of a Bluetooth microphone stream. While it runs, hid-playstation reads the mic frames as button
+    presses and flips the pad's mute bit and LED about 50 times a second (measured), so afterwards they are left wherever
+    the last flip put them."""
+
+    def __init__(self):
+        self.last = None
+
+    def frame(self, d, now):
+        """Feed every report; True once, when a stream that was running has ended."""
+        if len(d) == 78 and d[0] == 0x31 and d[1] & 0x0F == 2:
+            self.last = now
+            return False
+        if self.last is not None and now - self.last > MIC_STREAM_GAP:
+            self.last = None
+            return True
+        return False
+
+
+def bt_mute_pressed(a, mac, muted):
+    """A real press of the mute button over Bluetooth: LED and state file now, the pad's own bit and LED again after the
+    kernel has flipped them."""
+    print(f"mute button: {'muted' if muted else 'unmuted'}", flush=True)
+    ctl("microphone-led", "on" if muted else "off", run=a.run, mac=mac)       # LED lit = muted
+    write_mute_state(mac, muted)
+    threading.Timer(REASSERT_DELAY, reassert_pad_mute, args=(a, mac, muted)).start()
+
+
 def cable_mute_watch(a, mac, usbdir):
     """Mute button of a pad on a cable (the Bluetooth session is not running then): toggles the sound card's capture switch, the
     state file, PipeWire's mute flag, the pad's mute bit and its LED, so the LED says what the mic is doing. Ends when the pad
@@ -705,7 +736,7 @@ def session(a, dev, mac=None):
 
 
 def watch(a, dev, fd, mac=None):
-    prev, last, dimmed, muted = None, time.monotonic(), False, False
+    prev, last, dimmed, muted, mic = None, time.monotonic(), False, False, MicStream()
     apply_saved_colour(a, mac)                           # first: it is the part you see
     if a.mic_muted:
         mute_mic(a, mac=mac)
@@ -734,12 +765,13 @@ def watch(a, dev, fd, mac=None):
                 d = os.read(fd, 1024)
             except OSError:
                 break
+            if mic.frame(d, now):
+                print("microphone stream ended: re-sending the mute state", flush=True)
+                reassert_pad_mute(a, mac, muted)
             if d[0] == 0x31 and len(d) == 78 and d[3] != 0xD4:
                 if mute_pressed(prev, d, BT_MUTE_BYTE):
                     muted = not muted
-                    print(f"mute button: {'muted' if muted else 'unmuted'}", flush=True)
-                    ctl("microphone-led", "on" if muted else "off", run=a.run, mac=mac)       # LED lit = muted
-                    write_mute_state(mac, muted)
+                    bt_mute_pressed(a, mac, muted)
                 if active(prev, d, a.dead):
                     last = now
                     if dimmed:

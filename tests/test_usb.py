@@ -722,5 +722,36 @@ class SpeakerGainTest(unittest.TestCase):
                 self.assertFalse(DP.send_speaker_gain("aa:bb:cc:44:55:66", 2))
 
 
+class BtMicStreamEndTest(unittest.TestCase):
+    """After a Bluetooth mic stream the kernel's phantom flips leave the pad's bit and LED anywhere: re-send ds-power's state."""
+
+    def rep(self, tag):
+        d = bytearray(78)
+        d[0], d[1] = 0x31, 0x50 | tag
+        return bytes(d)
+
+    def test_end_is_reported_once_after_the_gap(self):
+        m = DP.MicStream()
+        self.assertFalse(m.frame(self.rep(1), 0.0))                  # no stream yet: nothing to end
+        self.assertFalse(m.frame(self.rep(1), 50.0))
+        self.assertFalse(m.frame(self.rep(2), 51.0))                 # mic frames
+        self.assertFalse(m.frame(self.rep(2), 51.5))
+        self.assertFalse(m.frame(self.rep(1), 52.0))                 # 0.5 s gap: still running
+        self.assertTrue(m.frame(self.rep(1), 52.6))                  # over MIC_STREAM_GAP
+        self.assertFalse(m.frame(self.rep(1), 60.0))                 # once only
+
+    def test_press_sends_led_now_and_the_pad_bit_after_the_delay(self):
+        import types
+        m = unittest.mock
+        a = types.SimpleNamespace(run=True)
+        with m.patch.object(DP, "ctl") as ctl, m.patch.object(DP, "write_mute_state") as st, \
+                m.patch.object(DP.threading, "Timer") as timer:
+            DP.bt_mute_pressed(a, "aa:bb:cc:11:22:33", True)
+        ctl.assert_called_once_with("microphone-led", "on", run=True, mac="aa:bb:cc:11:22:33")
+        st.assert_called_once_with("aa:bb:cc:11:22:33", True)
+        timer.assert_called_once_with(DP.REASSERT_DELAY, DP.reassert_pad_mute, args=(a, "aa:bb:cc:11:22:33", True))
+        timer.return_value.start.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
