@@ -189,7 +189,13 @@ the built-in speaker (see section 6).
 * **Buffer depth byte [5..8]:** 32 = choppy, 48/96 = better, 128 = best.
 * **Route/volume** are set separately: `dualsensectl speaker internal|headphone`, `dualsensectl volume N`. The
   internal speaker is quiet: use volume ~200. A plugged headset mutes the internal speaker in hardware. The first
-  send after switching route was silent once; a resend worked (**not investigated**). `dualsensectl volume N` maps
+  send after switching route was silent once, before `ds-stream` followed the jack; **not reproduced since**
+  (2026-12-20, black pad over Bluetooth, a quiet 1 s tone 0.6 s after each of four plug/unplug changes, with
+  `ds-stream` switching the route itself: all four heard in full, in the headset and from the speaker). Restart after
+  `ds-stream`'s idle pause (it stops sending after 1 s of silence), measured with the laptop mic next to the pad: 12 of
+  12 tones arrived at the same level, about 0.2 s after they were played; 2 of the 6 that came after a pause lost about
+  0.1 s of their start, none of the 6 sent while the stream was running (too few to be sure; a short silent lead-in on
+  resume would be the fix, at the cost of that much delay on every first sound). `dualsensectl volume N` maps
   255 to speaker volume `0x64`, the top of the range the PS5 uses (`0x3d`-`0x64`); headphone volume gets `N * 0x7f / 255`.
 * **Speaker preamp gain** (output report, `valid_flag1` bit 7, `audio_control2` bits 0-2): `hid-playstation` sets 2
   (+6 dB) on USB when no headphone is plugged in; over Bluetooth nobody sets it, so it stays at 0 and the speaker is
