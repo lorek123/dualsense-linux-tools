@@ -7,6 +7,7 @@ COMMANDS = {
     "power": ("ds_power", "idle power saving, mute LED, USB preference, auto-pairing (service)"),
     "stream": ("ds_stream", "stream desktop audio to the pad's speaker and haptics (service)"),
     "pair": ("pair", "pair the pad to this PC over USB"),
+    "firmware": ("firmware", "show each pad's firmware and whether Sony has a newer one (read only)"),
     "speaker-test": ("bt_speaker_test", "Bluetooth speaker/headphone test tool"),
     "speaker-play": ("bt_speaker_play", "play a WAV file through the pad over Bluetooth"),
     "mic-record": ("bt_mic_record", "record the pad's microphone over Bluetooth"),

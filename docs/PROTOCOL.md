@@ -201,6 +201,18 @@ brightness; player LEDs (**needs the `instant` argument**); mic LED. Findings:
 
 **Firmware info is feature report `0x20`** (GET, 64 B), not part of the command channel. Read over Bluetooth with `dualsensectl info` on this pad (firmware 110002a): hardware 514, build date Jul 4 2025 10:10:32, firmware type 3, fw version fields 65592 / 131082 / 6, software series 4, update version 0630. Read-only and safe.
 
+**Which firmware image a pad takes.** Sony lists the latest update version per image type at
+`https://fwupdater.dl.playstation.net/fwupdater/info.json` (seen: `0004` and `000B` 0x0630, `000E` 0x0641, Edge `0044`
+0x0217); images are at `.../fwupdate<type>/<version>/FWUPDATE<type>.bin`. Every image's 256-byte header (fetched by range
+request for the four latest) carries, from 0x70: firmware version (LE32, 0x0110002a in `0004` and `000B`), the image
+type (LE16 at 0x74: 04, 0B, 0E, 44) and the update version (LE16 at 0x78). Report `0x20` has the same group: bytes
+22-23 (`dualsensectl` calls it `sw_series`) next to the firmware version at 28 and the update version at 44. So bytes
+22-23 are very likely the pad's image type. Both pads here read 4 (white: hardware 0x513, black: 0x514), so a pad of
+another type is still needed to confirm it. `dualsensectl` (newer than 0.7.0) has a USB-only `update` command that
+checks the product ID at image offset 0x62, not the type; the pad itself refuses a wrong image at the header (CMAC),
+per [nchie/dualsense-updater-rs](https://github.com/nchie/dualsense-updater-rs), which documents the update reports
+`0xF4` (command) / `0xF5` (status). `dualsense-linux-tools firmware` only reads `0x20` and the version list.
+
 **Command channel (`0x80` SET / `0x81` GET), untested here.** Every command is `[0x80][DeviceID][ActionID][params]`; the answer comes on `0x81` with the same device and action (shape seen by eddeeh/dualsense-ps5-mitm, ids from the community table on psdevwiki, "DualSense HID Commands"). We **sent nothing** on this channel. Not known: the exact report length, and over Bluetooth the CRC seed for these reports.
 
 | Looks read-only | Device/Action |

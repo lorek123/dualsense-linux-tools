@@ -49,6 +49,7 @@ dualsense-linux-tools setup --apply --system      # --system installs the udev r
 ```
 dualsense-linux-tools pair                        # pad on USB: dry run, shows controller, current host, this adapter
 dualsense-linux-tools pair --install              # write the pairing to the pad and to BlueZ (add --force to re-key)
+dualsense-linux-tools firmware                    # each pad's firmware, and whether Sony has a newer one (read only)
 ```
 Before it writes anything, `pair` saves the pad's host table (report 0x0B) to `~/.local/state/dualsense-linux-tools/`. Then unplug the cable and press the PS button. If a pad is connected to another computer over Bluetooth, disconnect or remove it there first, or the pairing can end up half-written (see `docs/PROTOCOL.md`). Open "DualSense Control" from the app grid (or `dualsense-linux-tools gui`), and pick "DualSense <address>" (the last three bytes of the pad's address) as an audio output. The built-in speaker is quiet: the app's volume slider (default 255) is saved and re-sent at every connect; over USB the streamer also raises the pad's USB hardware volume to 100%. A plugged headset mutes the speaker.
 
@@ -59,6 +60,7 @@ Before it writes anything, `pair` saves the pad's host table (report 0x0B) to `~
 |---|---|
 | `setup` | install/uninstall the user services, launcher and default config (the PipeWire outputs are created at runtime, one pair per pad) |
 | `pair` | PS5-style USB pairing (feature reports 0x09/0x0A) and BlueZ pairing file |
+| `firmware` | reads feature report 0x20 and Sony's version list; never writes to the pad |
 | `gui` | settings app; `--hidden` starts in the tray |
 | `power` | service: idle dim/power-off, USB preference, mute LED, mic off at connect, optional auto-pair |
 | `stream` | service: audio from the two PipeWire outputs to the pad (Bluetooth reports or USB sound card) |

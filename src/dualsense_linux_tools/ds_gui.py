@@ -18,6 +18,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from .paths import launcher, runtime_dir
 from . import ds_power as DP
 from . import pair as PAIR
+from . import firmware as FW
 
 APP_ID = "local.dualsense.Control"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "dualsense-linux-tools")
@@ -291,6 +292,7 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="DualSense Control", default_width=640, default_height=760)
         self.app, self.conf, self._busy = app, load_conf(), False
+        self._fw_verdict = {}                                # pad -> result of the last "Check for update"
         self.toasts = Adw.ToastOverlay()
         stack = Adw.ViewStack()
         self.pages = {}
@@ -340,6 +342,40 @@ class Window(Adw.ApplicationWindow):
         for mac in self.app.pads:
             ctl(*args, mac=mac, then=then)
 
+    def on_fw_check(self, *_):
+        """Read the pad's firmware report (0x20) and compare it with Sony's list; the list has to come from Sony's server."""
+        mac = self.app.sel
+        if not mac:
+            self.toast("No controller connected")
+            return
+        self.fw_check.set_sensitive(False)
+        self.toast("Fetching the latest versions from Sony's update server…")
+
+        def work():
+            try:
+                node = FW.pads().get(mac)
+                info = FW.read_info(node) if node else None
+            except (OSError, ValueError):
+                info = None
+            try:
+                latest = FW.fetch_latest()
+            except (OSError, ValueError):
+                latest = None
+            GLib.idle_add(done, info, latest)
+
+        def done(info, latest):
+            self.fw_check.set_sensitive(True)
+            if info is None:
+                self.toast("Could not read the controller's firmware info")
+            elif latest is None:
+                self.toast("Could not reach Sony's update server")
+            else:
+                self._fw_verdict[mac] = f"Update version 0x{info['update']:04X}: {FW.verdict(info, latest)}"
+                self.r_fw.set_subtitle(f"{self.app.fw.get(mac) or '–'}\n{self._fw_verdict[mac]}")
+                self.r_fw.set_subtitle_lines(0)
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
     def on_pad_selected(self, drop, _):
         i = drop.get_selected()
         if self._busy or i >= len(self.pad_macs) or self.pad_macs[i] == self.app.sel:
@@ -374,6 +410,11 @@ class Window(Adw.ApplicationWindow):
         self.bar_batt = Gtk.LevelBar(min_value=0, max_value=100, value=0, valign=Gtk.Align.CENTER, width_request=140)
         self.r_batt.add_suffix(self.bar_batt)
         self.r_fw = Adw.ActionRow(title="Firmware", subtitle="–")
+        self.fw_check = Gtk.Button(label="Check for update", valign=Gtk.Align.CENTER,
+                                   tooltip_text="Asks Sony's update server (fwupdater.dl.playstation.net) for the latest version "
+                                                "list. Nothing about you or the controller is sent, and nothing is written to the controller")
+        self.fw_check.connect("clicked", self.on_fw_check)
+        self.r_fw.add_suffix(self.fw_check)
         self.r_mute = Adw.ActionRow(title="Mic mute (mute button)", subtitle="–")
         self.r_hosts = Adw.ActionRow(title="Bluetooth host order", subtitle="–",
                                      tooltip_text="Which device the pad tries first when you press the PS button (most recent first)")
@@ -746,7 +787,8 @@ class Window(Adw.ApplicationWindow):
         else:
             self.r_batt.set_subtitle(f"{st['battery']}%  ({st['charging']})")
             self.bar_batt.set_value(st["battery"])
-        self.r_fw.set_subtitle(fw or "–")
+        v = self._fw_verdict.get(self.app.sel)
+        self.r_fw.set_subtitle((fw or "–") + (f"\n{v}" if v else ""))
         self.r_mute.set_subtitle("Muted (LED on)" if st["muted"] else "Not muted")
         text, _ = describe_hosts(st.get("hosts"), st.get("adapter"), self.conf.get("host_names"))
         self.r_hosts.set_subtitle(text if st["connected"] else "–")
