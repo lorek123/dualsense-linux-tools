@@ -753,5 +753,22 @@ class BtMicStreamEndTest(unittest.TestCase):
         timer.return_value.start.assert_called_once()
 
 
+class LedBrightnessTest(unittest.TestCase):
+    def sent(self, conf):
+        import types
+        m = unittest.mock
+        with m.patch.object(DP, "load_config", return_value=conf), m.patch.object(DP, "ctl") as ctl:
+            DP.apply_led_brightness(types.SimpleNamespace(run=True), "aa:bb:cc:11:22:33")
+        return ctl
+
+    def test_sends_the_saved_level_and_defaults_to_bright(self):
+        self.sent({"led_brightness": 2}).assert_called_once_with("led-brightness", "2", run=True, mac="aa:bb:cc:11:22:33")
+        self.sent({}).assert_called_once_with("led-brightness", "0", run=True, mac="aa:bb:cc:11:22:33")
+
+    def test_ignores_bad_values(self):
+        for v in (3, -1, "1", True):
+            self.sent({"led_brightness": v}).assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

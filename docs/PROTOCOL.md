@@ -166,6 +166,13 @@ the built-in speaker (see section 6).
   scale on ch 3/4) at `direct_max` 127, and clearly stronger than at 50; the rumble rattled a bit more. Attenuation 0 is
   already full strength: there is nothing above it. `ds-stream`
   sends `rumble_attenuation`/`trigger_attenuation` (default 0) at every connect.
+* **LED brightness** (output report, `valid_flag2` bit 0, `led_brightness`: 0 bright, 1 medium, 2 dim;
+  `dualsensectl led-brightness N`): dims the player LEDs and the mute LED together (white pad, USB, seen by eye); the
+  lightbar has its own brightness. The kernel never sets it; `ds-power` sends `led_brightness` (default 0) at connect.
+* **Power-save bits** (`valid_flag1` bit 1, `power_save_control`: touch bit 0, motion bit 1, as `dualsensectl`
+  defines them): over USB, setting touch+motion (the mute bit kept) changed nothing that could be seen: the white pad
+  still sent ~250 reports/s, each with a new motion sample and sensor timestamp. Over Bluetooth **not tested**. Note
+  that the kernel writes the whole byte (only the mute bit) on every mute change, so it would undo these bits anyway.
 * **Headphone jack over Bluetooth:** the input report's `status[1]` bit 0 (headphone) and bit 1 (mic) are there over
   Bluetooth too, but the kernel reads them only on USB. `ds-stream` follows bit 0 itself (`route_auto`, default on):
   report header `D6`/`D3` and `dualsensectl speaker headphone|internal`. Checked with a headset on the black pad over Bluetooth: one switch per plug and unplug after a 0.3 s settle time (without it, plugging in bounced in/out/in within a second). A quiet tone came out of the headset while it was plugged in and out of the speaker after unplugging. On USB the

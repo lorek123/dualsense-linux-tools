@@ -24,7 +24,7 @@ CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/
 CONF = os.path.join(CONF_DIR, "config.json")
 RUNTIME = runtime_dir()
 DEFAULTS = {"dim_after": 60, "off_after": 600, "haptics_max": 25, "haptics_gain": 3.0, "direct_max": 50,
-            "amp": 0.9, "headphone": False, "route_auto": True, "speaker_gain": 2, "rumble_attenuation": 0, "trigger_attenuation": 0, "prefer_usb": True, "auto_pair_usb": False, "speaker_volume": 255,
+            "amp": 0.9, "headphone": False, "route_auto": True, "speaker_gain": 2, "rumble_attenuation": 0, "trigger_attenuation": 0, "led_brightness": 0, "prefer_usb": True, "auto_pair_usb": False, "speaker_volume": 255,
             "mic_muted_default": True}
 EFFECTS = [
     ("Off", "off", []),
@@ -544,6 +544,11 @@ class Window(Adw.ApplicationWindow):
         pl = Adw.ComboRow(title="Player LEDs", model=Gtk.StringList.new(["Off", "1", "2", "3", "4", "5", "6", "7"]))
         pl.connect("notify::selected", lambda r, _: self.ctl("player-leds", str(r.get_selected()), "instant"))
         g.add(pl)
+        ledb = Adw.ComboRow(title="Player and mute LED brightness", subtitle="Saved, and re-sent whenever the controller connects",
+                            model=Gtk.StringList.new(["Bright", "Medium", "Dim"]))
+        ledb.set_selected(self.conf.get("led_brightness", 0) if self.conf.get("led_brightness", 0) in (0, 1, 2) else 0)
+        ledb.connect("notify::selected", self.on_led_brightness)
+        g.add(ledb)
         p.add(g)
         vib = Adw.PreferencesGroup(title="Vibration strength",
                                    description="Like the PS5's intensity setting: 0 is full strength, 7 the weakest. Saved, and re-sent whenever the controller connects")
@@ -558,6 +563,13 @@ class Window(Adw.ApplicationWindow):
         for side, title in (("left", "Left trigger (L2)"), ("right", "Right trigger (R2)")):
             p.add(self.trigger_group(side, title))
         return p
+
+    def on_led_brightness(self, row, _):
+        if self._busy:
+            return
+        self.conf["led_brightness"] = row.get_selected()
+        save_conf(self.conf)
+        self.ctl_all("led-brightness", str(row.get_selected()))
 
     def on_attenuation(self, *_):
         if self._busy:

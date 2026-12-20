@@ -619,6 +619,7 @@ def main():
             if node and mac not in light_done:
                 light_done.add(mac)
                 apply_saved_colour(a, mac)
+                apply_led_brightness(a, mac)
             if node and mac not in mic_done:
                 mic_done.add(mac)
                 if a.mic_muted:
@@ -688,6 +689,14 @@ def apply_saved_colour(a, mac=None):
     threading.Timer(0.8, ctl, args=args, kwargs={"run": a.run, "mac": mac}).start()
 
 
+def apply_led_brightness(a, mac=None):
+    """Player and mute LED brightness saved in the config, `led_brightness`: 0 = bright (the pad's default), 1 = medium,
+    2 = dim. The pad forgets it when it powers off; the kernel never sets it. The lightbar has its own brightness."""
+    v = load_config().get("led_brightness", 0)
+    if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 2:
+        ctl("led-brightness", str(v), run=a.run, mac=mac)
+
+
 class Uevents:
     """Wakes the main loop when a DualSense appears or goes (kernel uevent for hidraw or USB), so a new pad is seen within
     milliseconds instead of at the next 2 s poll. Without the netlink socket it degrades to plain waiting."""
@@ -738,6 +747,7 @@ def session(a, dev, mac=None):
 def watch(a, dev, fd, mac=None):
     prev, last, dimmed, muted, mic = None, time.monotonic(), False, False, MicStream()
     apply_saved_colour(a, mac)                           # first: it is the part you see
+    apply_led_brightness(a, mac)
     if a.mic_muted:
         mute_mic(a, mac=mac)
         muted = True
