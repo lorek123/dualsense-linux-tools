@@ -151,6 +151,18 @@ def marker_set(pad, adapter):
     write_private(p, json.dumps(d))
 
 
+def marker_clear(pad, adapter):
+    """Forget that this tool's key is current (called before the pad gets a new key)."""
+    p = marker_path()
+    try:
+        with open(p) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return
+    if isinstance(d, dict) and d.pop(f"{pad}|{adapter}", None) is not None:
+        write_private(p, json.dumps(d))
+
+
 def check_root_step(helper, adapter, pad):
     """(ok, reason): would the root step go through right now? Runs the helper's own `--check` (every refusal of the real run,
     no write) through pkexec WITHOUT an authentication agent, so nothing waits for a password and the pad is not touched
@@ -164,6 +176,61 @@ def check_root_step(helper, adapter, pad):
         return True, ""
     lines = (r.stderr or r.stdout).strip().splitlines()
     return False, lines[-1] if lines else f"exit {r.returncode}"
+
+
+def write_pairing(fd, host, key):
+    """Write report 0x0A (host address + link key) and return the host the pad reports afterwards (read back from 0x09).
+    An OSError from the write itself propagates (nothing was written); a failed read-back returns None (written, unconfirmed)."""
+    rep = bytearray(27)   # the USB descriptor declares 26 payload bytes; the last 4 are the optional CRC field (public descriptor), sent as zero
+    rep[0] = 0x0A
+    rep[1:7] = bytes(reversed(bytes.fromhex(host.replace(":", ""))))
+    rep[7:23] = key
+    fcntl.ioctl(fd, ioc(len(rep), 0x06), rep)
+    verify = bytearray(20)
+    verify[0] = 0x09
+    try:
+        fcntl.ioctl(fd, ioc(20, 0x07), verify)
+    except OSError:
+        return None
+    return mac(verify[10:16])
+
+
+def bluez_info(key):
+    return f"""[General]
+Name=DualSense Wireless Controller
+Class=0x002508
+SupportedTechnologies=BR/EDR;
+Trusted=true
+Blocked=false
+Services=00001124-0000-1000-8000-00805f9b34fb;00001200-0000-1000-8000-00805f9b34fb;
+
+[LinkKey]
+Key={key.hex().upper()}
+Type=4
+PINLength=0
+
+[DeviceID]
+Source=2
+Vendor=1356
+Product=3302
+Version=256
+"""
+
+
+def stage_info(key, name="info"):
+    """Write the BlueZ info file (it holds the link key) into the private staged folder and return its path."""
+    staged_dir = os.path.join(state_dir(), "staged")
+    os.makedirs(staged_dir, mode=0o700, exist_ok=True)
+    if os.path.islink(staged_dir):
+        sys.exit(f"refusing: {staged_dir} is a symlink")
+    staged = os.path.join(staged_dir, name)
+    write_private(staged, bluez_info(key))
+    return staged
+
+
+def manual_install_cmd(staged, adapter, pad):
+    dest = f"/var/lib/bluetooth/{adapter}/{pad}"
+    return "pkexec sh -c " + shlex.quote(f"mkdir -p {shlex.quote(dest)} && install -m 600 {shlex.quote(staged)} {shlex.quote(dest)}/info && systemctl restart bluetooth")
 
 
 def bluez_paired(pad):
@@ -220,57 +287,34 @@ def main():
             print(f"host table   {table}")
 
     key = os.urandom(16)
-    rep = bytearray(27)   # the USB descriptor declares 26 payload bytes; the last 4 are the optional CRC field (public descriptor), sent as zero
-    rep[0] = 0x0A
-    rep[1:7] = bytes(reversed(bytes.fromhex(adapter.replace(":", ""))))
-    rep[7:23] = key
-    print(f"report 0x0A  {len(rep)} bytes: id=0A host(LE)={rep[1:7].hex()} key=<16 random bytes, hidden>")
+    print(f"report 0x0A  27 bytes: id=0A host(LE)={bytes(reversed(bytes.fromhex(adapter.replace(':', '')))).hex()} key=<16 random bytes, hidden>")
 
     if not a.apply:
         print("\nDry run only. Re-run with --apply to write to the controller.")
         return
 
-    fcntl.ioctl(fd, ioc(len(rep), 0x06), rep)
-    verify = bytearray(20)
-    verify[0] = 0x09
-    fcntl.ioctl(fd, ioc(20, 0x07), verify)
-    print(f"written. report 0x09 now reports host {mac(verify[10:16])}")
-    if mac(verify[10:16]) != adapter:
-        sys.exit(f"the pad does not report {adapter} as its host after the write: not installing the BlueZ pairing "
-                 "(nothing was staged). Unplug the pad and try again.")
+    marker_clear(pad, adapter)                               # the pad's key changes now: an old marker would later say "nothing to do"
+    now_host = write_pairing(fd, adapter, key)
+    try:
+        hosts = host_table(fd)
+    except OSError:
+        hosts = []
+    print(f"written. report 0x09 now reports host {now_host}; host table {', '.join(hosts) or 'unreadable'}")
+    # 0x09 alone is not enough: it read all zero once after a good write, and on one pad kept naming the previous host.
+    if now_host != adapter and adapter not in hosts:
+        sys.exit(f"neither report 0x09 nor the host table lists {adapter} after the write: not installing the BlueZ pairing "
+                 "(nothing was staged). The pad may hold the new key, so an existing pairing with this PC may stop working: "
+                 "unplug the pad, plug it in again and run pair --install --force.")
+    if now_host != adapter:
+        print(f"note: report 0x09 names {now_host}, but the host table lists this adapter: taking the write as done.")
 
-    staged_dir = os.path.join(state_dir(), "staged")
-    os.makedirs(staged_dir, mode=0o700, exist_ok=True)
-    if os.path.islink(staged_dir):
-        sys.exit(f"refusing: {staged_dir} is a symlink")
-    staged = os.path.join(staged_dir, "info")
-    write_private(staged, f"""[General]
-Name=DualSense Wireless Controller
-Class=0x002508
-SupportedTechnologies=BR/EDR;
-Trusted=true
-Blocked=false
-Services=00001124-0000-1000-8000-00805f9b34fb;00001200-0000-1000-8000-00805f9b34fb;
-
-[LinkKey]
-Key={key.hex().upper()}
-Type=4
-PINLength=0
-
-[DeviceID]
-Source=2
-Vendor=1356
-Product=3302
-Version=256
-""")
-    dest = f"/var/lib/bluetooth/{adapter}/{pad}"
+    staged = stage_info(key)
     if a.install:
         if helper:
             with open(staged, "rb") as f:
                 r = subprocess.run(["pkexec", helper, adapter, pad], stdin=f)
         else:
-            cmd = f"mkdir -p {shlex.quote(dest)} && install -m 600 {shlex.quote(staged)} {shlex.quote(dest)}/info && systemctl restart bluetooth"
-            r = subprocess.run(["pkexec", "sh", "-c", cmd])
+            r = subprocess.run(shlex.split(manual_install_cmd(staged, adapter, pad)))
         if r.returncode == 0:
             os.remove(staged)                                    # holds the link key: do not leave it around
             marker_set(pad, adapter)
@@ -280,7 +324,7 @@ Version=256
             sys.exit(1)
         return
     print(f"\nStaged BlueZ info at {staged}. Install it and restart bluetoothd:")
-    print("  pkexec sh -c " + shlex.quote(f"mkdir -p {shlex.quote(dest)} && install -m 600 {shlex.quote(staged)} {shlex.quote(dest)}/info && systemctl restart bluetooth"))
+    print("  " + manual_install_cmd(staged, adapter, pad))
     print("Then unplug the cable and press the PS button.")
 
 

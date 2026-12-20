@@ -391,3 +391,95 @@ class CliTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("DRY RUN", r.stdout)
             self.assertFalse(os.path.exists(d + "/c"))
+
+
+class PairWriteConfirmTest(unittest.TestCase):
+    """`pair --apply` against a fake pad: how the write is confirmed (0x09 or the 0x0B host table) and what is staged."""
+    ADAPTER, PAD, OTHER = "AA:BB:CC:00:00:01", "AA:BB:CC:00:00:02", "AA:BB:CC:00:00:03"
+
+    def setUp(self):
+        import contextlib
+        import io
+        import unittest.mock as mock
+        if os.path.dirname(SRC) not in sys.path:
+            sys.path.insert(0, os.path.dirname(SRC))
+        from dualsense_linux_tools import pair
+        self.P, self.mock, self.io, self.ctx = pair, mock, io, contextlib
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("SUDO_USER", None)
+        os.environ.pop("SUDO_UID", None)
+        self.dev = os.path.join(self.tmp.name, "hidraw-fake")
+        open(self.dev, "w").close()
+
+    def le(self, m):
+        return bytes(reversed(bytes.fromhex(m.replace(":", ""))))
+
+    def run_pair(self, promote09=True, table_after=None, table_error=False):
+        """table_after: hosts the 0x0B table lists after the write (before it: OTHER only)."""
+        P, state = self.P, {"host": self.OTHER, "table": [self.OTHER], "writes": []}
+
+        def ioctl(fd, req, buf):
+            if req == P.ioc(20, 0x07):
+                buf[1:7], buf[10:16] = self.le(self.PAD), self.le(state["host"])
+            elif req == P.ioc(64, 0x07):
+                if table_error and state["writes"]:
+                    raise OSError(32, "Broken pipe")
+                for i, m in enumerate(state["table"]):
+                    buf[10 + i * 7], buf[11 + i * 7:17 + i * 7] = i, self.le(m)
+            elif req == P.ioc(27, 0x06):
+                state["writes"].append(bytes(buf))
+                if promote09:
+                    state["host"] = self.ADAPTER
+                state["table"] = list(table_after) if table_after is not None else [self.ADAPTER, self.OTHER]
+            else:
+                raise AssertionError(hex(req))
+        out = self.io.StringIO()
+        m = self.mock
+        with m.patch.object(P, "find_usb_hidraw", return_value=self.dev), m.patch("fcntl.ioctl", side_effect=ioctl), \
+                m.patch.object(P, "adapter_addr", return_value=self.ADAPTER), m.patch.object(P, "btctl", return_value=""), \
+                m.patch.object(sys, "argv", ["pair", "--apply"]), self.ctx.redirect_stdout(out):
+            try:
+                P.main()
+            finally:
+                self.out = out.getvalue()
+        return state
+
+    def staged(self):
+        return os.path.join(self.P.state_dir(), "staged", "info")
+
+    def test_0x09_confirms(self):
+        st = self.run_pair()
+        self.assertEqual(len(st["writes"]), 1)
+        self.assertTrue(os.path.exists(self.staged()))
+        self.assertNotIn("note:", self.out)
+
+    def test_stale_0x09_but_host_table_lists_this_adapter(self):
+        """Seen on the black pad: 0x09 kept naming the previous host after a write that worked."""
+        self.run_pair(promote09=False, table_after=[self.OTHER, self.ADAPTER])
+        self.assertTrue(os.path.exists(self.staged()))
+        self.assertIn("note:", self.out)
+
+    def test_unconfirmed_write_stages_nothing_and_drops_the_marker(self):
+        self.P.marker_set(self.PAD, self.ADAPTER)            # an older pairing made by this tool
+        with self.assertRaises(SystemExit):
+            self.run_pair(promote09=False, table_after=[self.OTHER])
+        self.assertFalse(os.path.exists(self.staged()))
+        self.assertFalse(self.P.marker_get(self.PAD, self.ADAPTER))   # next run must re-key, not say "nothing to do"
+
+    def test_unreadable_table_after_the_write_falls_back_to_0x09(self):
+        self.run_pair(table_error=True)
+        self.assertTrue(os.path.exists(self.staged()))
+        self.assertIn("host table unreadable", self.out)
+
+    def test_marker_clear_keeps_other_entries(self):
+        P = self.P
+        P.marker_set(self.PAD, self.ADAPTER)
+        P.marker_set(self.OTHER, self.ADAPTER)
+        P.marker_clear(self.PAD, self.ADAPTER)
+        self.assertFalse(P.marker_get(self.PAD, self.ADAPTER))
+        self.assertTrue(P.marker_get(self.OTHER, self.ADAPTER))
+        P.marker_clear(self.PAD, self.ADAPTER)                # absent: no error
