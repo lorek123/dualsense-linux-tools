@@ -135,6 +135,44 @@ class HostTableTest(unittest.TestCase):
         self.assertEqual(P.parse_host_table(self.report()), [])
 
 
+class HostSlotsTest(unittest.TestCase):
+    """Report 0x0B entry position = the PS + △/○/✕/□ slot; the rank only says which host was used last."""
+    PC, OTHER, CONSOLE = "AA:BB:CC:00:00:01", "AA:BB:CC:00:00:02", "AA:BB:CC:00:00:03"
+
+    def setUp(self):
+        global P
+        from dualsense_linux_tools import pair as P
+
+    def report(self, entries):
+        b = bytearray(64)
+        b[0] = 0x0B
+        for i, e in enumerate(entries):
+            if e:
+                b[10 + i * 7] = e[0]
+                b[11 + i * 7:17 + i * 7] = bytes(reversed(bytes.fromhex(e[1].replace(":", ""))))
+        return b
+
+    def table(self):                      # the shape seen on a pad: another PC twice, this PC last used, a console
+        return self.report([(1, self.OTHER), (0, self.PC), (3, self.OTHER), (2, self.CONSOLE)])
+
+    def test_slots_keep_position_order(self):
+        slots = P.parse_slots(self.table())
+        self.assertEqual(slots, [(1, self.OTHER), (0, self.PC), (3, self.OTHER), (2, self.CONSOLE)])
+        self.assertEqual(P.order_of(slots), P.parse_host_table(self.table()))
+        self.assertEqual(P.slots_of(slots, self.OTHER), ["△", "✕"])
+
+    def test_description_and_hint(self):
+        slots = P.parse_slots(self.table())
+        self.assertEqual(P.describe_slots(slots, self.PC, {self.CONSOLE.lower(): "PS5"}),
+                         f"△ {self.OTHER} · ○ this PC (last used) · ✕ {self.OTHER} · □ PS5")
+        self.assertIn("PS + ○ connects here", P.slot_hint(slots, self.PC))
+        self.assertIsNone(P.slot_hint(slots, "AA:BB:CC:00:00:09"))
+
+    def test_empty_slots(self):
+        slots = P.parse_slots(self.report([None, (0, self.PC)]))
+        self.assertEqual(P.describe_slots(slots, self.PC), "△ empty · ○ this PC (last used) · ✕ empty · □ empty")
+
+
 class DescribeHostsTest(unittest.TestCase):
     def setUp(self):
         try:
@@ -153,6 +191,14 @@ class DescribeHostsTest(unittest.TestCase):
                              {"aa:00:00:00:00:03": "PS5"})
         self.assertFalse(first)
         self.assertIn("goes to PS5 first", text)
+
+    def test_with_slots_names_the_button(self):
+        pc, other = "AA:00:00:00:00:01", "AA:00:00:00:00:03"
+        slots = [(0, other), (1, pc), None, None]
+        text, first = self.d([other, pc], pc, {other.lower(): "PS5"}, slots)
+        self.assertFalse(first)
+        self.assertIn("△ PS5 (last used) · ○ this PC", text)
+        self.assertIn("plain PS press goes to PS5; PS + ○ (pad off) connects here", text)
 
     def test_unpaired_and_unknown(self):
         self.assertIs(self.d(["AA:00:00:00:00:03"], "AA:00:00:00:00:01")[1], False)

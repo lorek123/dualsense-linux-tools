@@ -113,8 +113,8 @@ def adapter_address():
 
 
 def read_hosts(mac, usb):
-    """Host order the pad will try over Bluetooth (most recent first). Read over the cable at most every 20 s; over
-    Bluetooth the last value read is shown. Returns (hosts, read_now) or (None, False) if never read."""
+    """The pad's host slots (PS + △/○/✕/□, see pair.parse_slots). Read over the cable at most every 20 s; over
+    Bluetooth the last value read is shown. Returns (slots, read_now) or (None, False) if never read."""
     now = time.monotonic()
     t, hosts = _hosts_cache.get(mac, (0.0, None))
     if usb and now - t > 20:
@@ -124,7 +124,7 @@ def read_hosts(mac, usb):
             try:
                 fd = os.open(node, os.O_RDWR)
                 try:
-                    hosts = PAIR.host_table(fd)
+                    hosts = PAIR.host_slots(fd)
                 finally:
                     os.close(fd)
                 _hosts_cache[mac] = (now, hosts)
@@ -133,14 +133,23 @@ def read_hosts(mac, usb):
     return hosts, usb and hosts is not None
 
 
-def describe_hosts(hosts, adapter, names=None):
-    """(text, pc_first): one line for the Status page. `names` maps addresses to names the user chose (config host_names)."""
+def describe_hosts(hosts, adapter, names=None, slots=None):
+    """(text, pc_first): one line for the Status page. `names` maps addresses to names the user chose (config host_names).
+    With `slots` (pair.parse_slots) the line lists the PS + button slots instead of the bare order."""
     names = {k.upper(): v for k, v in (names or {}).items()}
 
     def label(m):
         return "this PC" if m == adapter else names.get(m, m)
     if not hosts:
         return "Unknown: plug the pad in with a cable to read it", None
+    if slots:
+        text = PAIR.describe_slots(slots, adapter, names)
+        keys = PAIR.slots_of(slots, adapter)
+        if not keys:
+            return text + " (this PC is not paired)", False
+        if hosts[0] == adapter:
+            return text + f". PS + {keys[0]} (pad off) connects here", True
+        return text + f". A plain PS press goes to {label(hosts[0])}; PS + {keys[0]} (pad off) connects here", False
     text = "  >  ".join(f"{i + 1}. {label(m)}" for i, m in enumerate(hosts))
     if adapter not in hosts:
         return text + " (this PC is not paired)", False
@@ -156,7 +165,8 @@ def read_state(mac, pads):
           "batteries": {m: read_battery(m) for m in pads}, "power": False, "stream": False, "muted": False,
           "hosts": None, "adapter": adapter_address()}
     if mac:
-        st["hosts"], _ = read_hosts(mac, usb)
+        st["slots"], _ = read_hosts(mac, usb)
+        st["hosts"] = PAIR.order_of(st["slots"]) if st["slots"] else None
     if mac:
         st["battery"], st["charging"] = st["batteries"].get(mac, (None, None))
     for key, unit in (("power", "ds-power"), ("stream", "ds-stream")):
@@ -342,6 +352,35 @@ class Window(Adw.ApplicationWindow):
         for mac in self.app.pads:
             ctl(*args, mac=mac, then=then)
 
+    def update_name_rows(self, slots, adapter):
+        """One entry per other host in the pad's slots, to name it (config host_names); rebuilt only when the hosts change."""
+        hosts = []
+        for e in slots or []:
+            if e and e[1] != adapter and e[1] not in hosts:
+                hosts.append(e[1])
+        if hosts == list(self._name_rows):
+            return
+        for row in self._name_rows.values():
+            self.r_hosts.remove(row)
+        self._name_rows = {}
+        names = {k.upper(): v for k, v in (self.conf.get("host_names") or {}).items()}
+        for m in hosts:
+            row = Adw.EntryRow(title=f"Name for {m}", text=names.get(m, ""), show_apply_button=True)
+            row.connect("apply", self.on_host_name, m)
+            self.r_hosts.add_row(row)
+            self._name_rows[m] = row
+
+    def on_host_name(self, row, mac):
+        names = {k.upper(): v for k, v in (self.conf.get("host_names") or {}).items()}
+        name = row.get_text().strip()
+        if name:
+            names[mac] = name
+        else:
+            names.pop(mac, None)
+        self.conf["host_names"] = names
+        save_conf(self.conf)
+        self.toast(f"{mac} is now called {name}" if name else f"Name for {mac} removed")
+
     def on_fw_check(self, *_):
         """Read the pad's firmware report (0x20) and compare it with Sony's list; the list has to come from Sony's server."""
         mac = self.app.sel
@@ -416,9 +455,12 @@ class Window(Adw.ApplicationWindow):
         self.fw_check.connect("clicked", self.on_fw_check)
         self.r_fw.add_suffix(self.fw_check)
         self.r_mute = Adw.ActionRow(title="Mic mute (mute button)", subtitle="–")
-        self.r_hosts = Adw.ActionRow(title="Bluetooth host order", subtitle="–",
-                                     tooltip_text="Which device the pad tries first when you press the PS button (most recent first)")
-        self.r_hosts.set_subtitle_lines(0)
+        self.r_hosts = Adw.ExpanderRow(title="Bluetooth hosts", subtitle="–",
+                                     tooltip_text="The pad's four host slots. With the pad off, PS + △/○/✕/□ connects to that slot's "
+                                                  "device; a plain PS press goes to the one used last")
+        if hasattr(self.r_hosts, "set_subtitle_lines"):                # libadwaita 1.3+
+            self.r_hosts.set_subtitle_lines(0)
+        self._name_rows = {}                                  # host address -> its "Name for …" entry inside r_hosts
         for r in (self.r_conn, self.r_batt, self.r_fw, self.r_mute, self.r_hosts):
             g.add(r)
         p.add(g)
@@ -790,8 +832,9 @@ class Window(Adw.ApplicationWindow):
         v = self._fw_verdict.get(self.app.sel)
         self.r_fw.set_subtitle((fw or "–") + (f"\n{v}" if v else ""))
         self.r_mute.set_subtitle("Muted (LED on)" if st["muted"] else "Not muted")
-        text, _ = describe_hosts(st.get("hosts"), st.get("adapter"), self.conf.get("host_names"))
+        text, _ = describe_hosts(st.get("hosts"), st.get("adapter"), self.conf.get("host_names"), st.get("slots"))
         self.r_hosts.set_subtitle(text if st["connected"] else "–")
+        self.update_name_rows(st.get("slots"), st.get("adapter"))
         self.s_power.set_subtitle("Running" if st["power"] else "Stopped")
         self.s_stream.set_subtitle("Running" if st["stream"] else "Stopped")
         self.sw_power.set_active(st["power"])

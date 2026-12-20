@@ -90,12 +90,69 @@ def parse_host_table(b):
     return order
 
 
-def host_table(fd):
-    """Read report 0x0B from a USB pad (read-only)."""
+SLOT_BUTTONS = ("△", "○", "✕", "□")    # with the pad off, PS + this face button connects to that slot's host
+
+
+def parse_slots(b):
+    """The four entries of a report 0x0B buffer in position order. The position is the slot that PS + △/○/✕/□ picks
+    (checked on a pad: the rank only says which host was used last). [(rank, MAC) or None for an empty slot, ...]"""
+    return [(b[10 + i * 7], mac(b[11 + i * 7:17 + i * 7])) if any(b[11 + i * 7:17 + i * 7]) else None for i in range(4)]
+
+
+def order_of(slots):
+    """Hosts in the slots, most recently used first (the same list parse_host_table gives)."""
+    out = []
+    for _, m in sorted(e for e in slots if e):
+        if m not in out:
+            out.append(m)
+    return out
+
+
+def slots_of(slots, host):
+    """The face buttons whose slot holds `host` (the same host can be in two slots)."""
+    return [SLOT_BUTTONS[i] for i, e in enumerate(slots or []) if e and e[1] == host]
+
+
+def describe_slots(slots, adapter, names=None):
+    """One line: "△ PS5 · ○ this PC (last used) · ✕ – · □ AA:BB:...". `names` maps addresses to names (config host_names)."""
+    names = {k.upper(): v for k, v in (names or {}).items()}
+    used = [e for e in slots if e]
+    last = min(used) if used else None                       # rank 0: the host a plain PS press goes to
+    out = []
+    for b, e in zip(SLOT_BUTTONS, slots):
+        if not e:
+            out.append(f"{b} empty")
+            continue
+        label = "this PC" if e[1] == adapter else names.get(e[1], e[1])
+        out.append(f"{b} {label}" + (" (last used)" if e == last else ""))
+    return " · ".join(out)
+
+
+def read_host_report(fd):
+    """Report 0x0B from a USB pad (read-only), the raw buffer."""
     b = bytearray(64)
     b[0] = 0x0B
     fcntl.ioctl(fd, ioc(len(b), 0x07), b)
-    return parse_host_table(b)
+    return b
+
+
+def host_table(fd):
+    """Hosts from report 0x0B, most recently used first (read-only)."""
+    return parse_host_table(read_host_report(fd))
+
+
+def host_slots(fd):
+    """Report 0x0B by slot (read-only); see parse_slots."""
+    return parse_slots(read_host_report(fd))
+
+
+def slot_hint(slots, adapter):
+    """What to press to reach this PC, or None when it is in no slot."""
+    keys = slots_of(slots, adapter)
+    if not keys:
+        return None
+    return (f"this PC is in slot {' and '.join(keys)}: with the pad off, PS + {keys[0]} connects here "
+            "(a plain PS press goes to the host used last)")
 
 
 def backup_host_table(fd, pad):
@@ -262,6 +319,10 @@ def main():
     print(f"controller   {pad}")
     print(f"current host {cur_host}")
     print(f"this adapter {adapter}")
+    try:
+        print(f"slots        {describe_slots(host_slots(fd), adapter)}")       # read-only; PS + △/○/✕/□ picks a slot
+    except OSError:
+        pass
 
     # The pad reports only the host *address*, never the key. So "already paired" needs more evidence:
     # we made this pairing ourselves (marker) and BlueZ still has the bond. Otherwise the key may be stale: re-key.
@@ -296,10 +357,16 @@ def main():
     marker_clear(pad, adapter)                               # the pad's key changes now: an old marker would later say "nothing to do"
     now_host = write_pairing(fd, adapter, key)
     try:
-        hosts = host_table(fd)
+        b = read_host_report(fd)
+        hosts, slots = parse_host_table(b), parse_slots(b)
     except OSError:
-        hosts = []
+        hosts, slots = [], None
     print(f"written. report 0x09 now reports host {now_host}; host table {', '.join(hosts) or 'unreadable'}")
+    if slots:
+        print(f"slots        {describe_slots(slots, adapter)}")
+        hint = slot_hint(slots, adapter)
+        if hint:
+            print(hint)
     # 0x09 alone is not enough: it read all zero once after a good write, and on one pad kept naming the previous host.
     if now_host != adapter and adapter not in hosts:
         sys.exit(f"neither report 0x09 nor the host table lists {adapter} after the write: not installing the BlueZ pairing "
