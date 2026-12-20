@@ -455,7 +455,7 @@ class PairWriteConfirmTest(unittest.TestCase):
         st = self.run_pair()
         self.assertEqual(len(st["writes"]), 1)
         self.assertTrue(os.path.exists(self.staged()))
-        self.assertNotIn("note:", self.out)
+        self.assertNotIn("taking the write as done", self.out)              # 0x09 confirmed it: no fallback note
 
     def test_stale_0x09_but_host_table_lists_this_adapter(self):
         """Seen on the black pad: 0x09 kept naming the previous host after a write that worked."""

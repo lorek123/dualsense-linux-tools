@@ -168,6 +168,14 @@ class HostSlotsTest(unittest.TestCase):
         self.assertIn("PS + ○ connects here", P.slot_hint(slots, self.PC))
         self.assertIsNone(P.slot_hint(slots, "AA:BB:CC:00:00:09"))
 
+    def test_write_warnings(self):
+        full = P.parse_slots(self.report([(3, self.OTHER), (0, self.CONSOLE), (1, self.CONSOLE), (2, "AA:BB:CC:00:00:04")]))
+        w = P.write_warnings(full, self.PC, self.CONSOLE)
+        self.assertIn(f"replaces △ ({self.OTHER}, used longest ago)", w[0])
+        self.assertIn(f"current host is {self.CONSOLE}", w[1])
+        self.assertEqual(P.write_warnings(P.parse_slots(self.table()), self.PC, self.PC), [])      # already in ○
+        self.assertEqual(P.write_warnings(None, self.PC, "00:00:00:00:00:00"), [])
+
     def test_empty_slots(self):
         slots = P.parse_slots(self.report([None, (0, self.PC)]))
         self.assertEqual(P.describe_slots(slots, self.PC), "△ empty · ○ this PC (last used) · ✕ empty · □ empty")

@@ -71,9 +71,24 @@ The link key is a secret: it is never printed or logged, and the staged copy is 
 LED 1 and kept blinking (Bazzite PC off), PS + ○ LED 2 and connected here, PS + ✕ LED 3 and kept blinking, PS + □ LED 4
 and woke the PS5. So the entry order is fixed per slot and the rank is only recency; the same host in two positions is
 the same host paired into two slots. After PS + □ (to the PS5) and then plugging the pad into this PC, the ranks
-read Bazzite PC 2, this PC 0, Bazzite PC 3, PS5 1 (positions unchanged): consistent with each connection making its host
-rank 0, the cable included. Not tested yet: into which position a `0x0A` write lands (a free one, the
-oldest, the current host's, or a fixed one).
+read Bazzite PC 2, this PC 0, Bazzite PC 3, PS5 1 (positions unchanged). This PC was rank 0 again most likely because the
+pad was brought back with PS + ○ before the cable went in: **each Bluetooth connection or pairing makes its host rank
+0, the cable does not** (checked below). **A `0x0A` write for a host that is already in a slot updates that slot**
+(black pad, `pair --install --force` for this PC in ○ with the oldest slot ✕ held by another host): positions and
+ranks were the same after the write, and PS + ○ then connected here with the new key. Not tested: where a write for a
+host that is in no slot yet lands (a free slot, the oldest, or a fixed one); that needs a second adapter. **Classic
+pairing (Create + PS) with all four slots in use took the slot used longest ago**, as Sony describes: a phone paired
+that way landed in ✕, replacing the Bazzite PC's second entry (rank 3), and became rank 0; the others moved down one
+(Bazzite PC △ 3, this PC ○ 1, PS5 □ 2). Report `0x09` then named the phone, and plugging the pad into this PC left this
+PC at rank 1. After PS + ○ (a Bluetooth connection here) and the cable again, this PC was rank 0 and the phone 1, and
+`0x09` named this PC: a connection promotes, and `0x09`'s current host is the rank-0 host.
+**A `0x0A` write for a host in no slot, all four in use, takes the slot used longest ago**, like classic pairing, but
+**not while the pad is still connected to another device over Bluetooth**: with the phone just paired into ○ and ✕ (this
+PC in no slot, the Bazzite PC in △ at rank 3), the write changed nothing that `0x09` or `0x0B` showed, also three seconds
+later; after unplugging and plugging the pad in again, this PC was in △ at rank 0 and the Bazzite PC was gone. `pair`
+had refused to install the key (nothing confirmed the write), so the pad held a key BlueZ did not have until a second
+`pair --install --force`, which updated △ in place; PS + △ then connected. `pair` now warns before writing when all
+slots are full (and which one will be replaced) and when the pad's current host is another device.
 
 **Feature reports read over USB (one pad, firmware 110002a; sizes include the id byte).** Only harmless ones were read; `0x80-0x85`, `0xA0`, `0xE0` and `0xF0-0xF5` (command channel, DFU, authentication) were deliberately not touched.
 

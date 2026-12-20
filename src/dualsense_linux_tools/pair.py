@@ -128,6 +128,22 @@ def describe_slots(slots, adapter, names=None):
     return " · ".join(out)
 
 
+def write_warnings(slots, adapter, cur_host):
+    """What a 0x0A write for `adapter` will do to the slots, as seen on a pad: a host already in a slot keeps it (the key is
+    updated in place); a new host takes the slot used longest ago when all four are in use; and while the pad is still
+    connected to another device over Bluetooth it applies the write only once that link ends."""
+    out = []
+    if slots and not slots_of(slots, adapter) and all(slots):
+        rank, host = max(slots)
+        out.append(f"all four slots are in use: this write replaces {SLOT_BUTTONS[slots.index((rank, host))]} ({host}, "
+                   "used longest ago)")
+    if cur_host and cur_host not in (adapter, "00:00:00:00:00:00"):
+        out.append(f"the pad's current host is {cur_host}: if the pad is still connected to it over Bluetooth, it applies "
+                   "this write only after that link ends, and the check below fails. Disconnect it there first, or unplug "
+                   "and plug the pad in and run pair --install --force again")
+    return out
+
+
 def read_host_report(fd):
     """Report 0x0B from a USB pad (read-only), the raw buffer."""
     b = bytearray(64)
@@ -320,9 +336,10 @@ def main():
     print(f"current host {cur_host}")
     print(f"this adapter {adapter}")
     try:
-        print(f"slots        {describe_slots(host_slots(fd), adapter)}")       # read-only; PS + △/○/✕/□ picks a slot
+        slots = host_slots(fd)                               # read-only; PS + △/○/✕/□ picks a slot
+        print(f"slots        {describe_slots(slots, adapter)}")
     except OSError:
-        pass
+        slots = None
 
     # The pad reports only the host *address*, never the key. So "already paired" needs more evidence:
     # we made this pairing ourselves (marker) and BlueZ still has the bond. Otherwise the key may be stale: re-key.
@@ -339,6 +356,8 @@ def main():
         if not ok:
             sys.exit(f"pkexec step would fail ({why}): the pad was NOT written. If it is not approved without a password, run "
                      "`dualsense-linux-tools setup --system --apply` once, or pair by hand with --install.")
+    for line in write_warnings(slots, adapter, cur_host):
+        print(f"note: {line}")
     backup = os.path.join(state_dir(), f"backup-{pad.replace(':', '')}-{int(time.time())}.json")
     write_private(backup, json.dumps({"controller": pad, "previous_host": cur_host, "report_09": info.hex()}))
     print(f"backup       {backup}")
