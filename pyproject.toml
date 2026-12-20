@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dualsense-linux-tools"
-version = "0.2.5"
+version = "0.2.6"
 description = "DualSense on Linux: PS5-style USB pairing, Bluetooth audio and haptics, power saving, settings app"
 readme = "README.md"
 license = "MIT"
