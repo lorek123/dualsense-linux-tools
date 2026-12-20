@@ -370,6 +370,70 @@ class HostTableBackupTest(unittest.TestCase):
             P.fcntl.ioctl = old
 
 
+class PairSlotTest(unittest.TestCase):
+    """pair --slot: BlueZ pairing into one PS + button slot, with fake bluetoothctl calls."""
+    PAD = "24:A6:FA:00:00:01"
+
+    def setUp(self):
+        self.P = load("pair_slot", "pair.py")
+        self.calls, self.sent = [], []
+        test = self
+
+        class FakeProc:
+            stdin = type("S", (), {"write": lambda s, c: test.sent.append(c.strip()), "flush": lambda s: None})()
+            def wait(self, t=None): return 0
+            def kill(self): pass
+        import unittest.mock as m
+        self.P = load("pair_slot", "pair.py")
+        self.m = m
+        for target in (m.patch.object(self.P.time, "sleep", lambda s: None),
+                       m.patch.object(self.P.subprocess, "Popen", lambda *a, **k: FakeProc())):
+            target.start()
+            self.addCleanup(target.stop)
+        self.P.adapter_addr = lambda: "A8:72:4D:00:00:02"
+        self.P.marker_clear = lambda pad, ad: self.calls.append(("marker_clear", pad))
+
+    def fake_btctl(self, seen, bonded):
+        def btctl(*args):
+            self.calls.append(args)
+            if args[0] == "devices":
+                return f"Device {self.PAD} DualSense Wireless Controller\n" if seen else ""
+            if args[0] == "info":
+                return f"Paired: {'yes' if bonded else 'no'}\nBonded: {'yes' if bonded else 'no'}\n"
+            return ""
+        self.P.btctl = btctl
+
+    def test_slot_names(self):
+        self.assertEqual(self.P.SLOT_NAMES["cross"], 2)
+        self.assertEqual(self.P.SLOT_NAMES["✕"], 2)
+        self.assertEqual(self.P.SLOT_NAMES["1"], 0)
+
+    def test_dry_run_changes_nothing(self):
+        self.fake_btctl(True, True)
+        self.assertTrue(self.P.pair_slot(self.PAD, 2, apply=False))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.sent, [])
+
+    def test_pairs_with_an_agent_in_the_same_session(self):
+        self.fake_btctl(True, True)
+        self.assertTrue(self.P.pair_slot(self.PAD, 2, apply=True))
+        self.assertIn(("remove", self.PAD), self.calls)
+        self.assertIn(("marker_clear", self.PAD), self.calls)
+        self.assertEqual(self.sent[:3], ["agent NoInputNoOutput", "default-agent", "scan on"])
+        self.assertIn(f"pair {self.PAD}", self.sent)
+        self.assertIn(f"trust {self.PAD}", self.sent)
+
+    def test_not_found_does_not_pair(self):
+        self.fake_btctl(False, False)
+        self.assertFalse(self.P.pair_slot(self.PAD, 0, apply=True, wait=0))
+        self.assertNotIn(f"pair {self.PAD}", self.sent)
+
+    def test_no_bond_is_a_failure(self):
+        self.fake_btctl(True, False)
+        with self.m.patch.object(self.P.time, "monotonic", iter(range(0, 10000, 40)).__next__):   # the bond wait runs out at once
+            self.assertFalse(self.P.pair_slot(self.PAD, 1, apply=True))
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -90,6 +90,21 @@ had refused to install the key (nothing confirmed the write), so the pad held a 
 `pair --install --force`, which updated △ in place; PS + △ then connected. `pair` now warns before writing when all
 slots are full (and which one will be replaced) and when the pad's current host is another device.
 
+**Pairing from this PC into a chosen slot works** (black pad, 2026-12-20): with BlueZ's pairing for the pad removed and
+the pad in pairing mode for ✕ (PS + ✕ held over 5 s), a normal BlueZ pairing (`bluetoothctl` with `agent
+NoInputNoOutput` and `default-agent` in the same session, then `pair`, `trust`) bonded, and PS + ✕ then connected here
+on player LED 3. The pad drops the link right after pairing; it reconnects on the next PS + ✕. **Without an agent**
+(one-shot `bluetoothctl pair`), the pairing completes but BlueZ does not bond ("Authentication attempt without
+agent"), then refuses the HID connection ("Rejected connection from !bonded device"); the pad still keeps the new key
+in its slot. Afterwards this PC was in three slots (△ rank 2 with the key of an earlier USB write, ○ rank 1 where the
+phone was, ✕ rank 0): both attempts, the unbonded one and the bonded one, took a slot (which button the first
+used is not recorded). **BlueZ keeps one key per device, the pad one per slot**, so only the slot holding BlueZ's
+current key can connect; the other slots of the same host carry keys nobody here has. `pair`'s "already paired with
+a key made by this tool" check cannot see that BlueZ's key was replaced by a Bluetooth pairing (it reported nothing to
+do).
+`pair --slot <button> --apply` does these steps; on the black pad, `--slot cross` paired and bonded at the first try,
+and PS + ✕ then connected here on LED 3.
+
 **Feature reports read over USB (one pad, firmware 110002a; sizes include the id byte).** Only harmless ones were read; `0x80-0x85`, `0xA0`, `0xE0` and `0xF0-0xF5` (command channel, DFU, authentication) were deliberately not touched.
 
 | Report | Descriptor size | Result |

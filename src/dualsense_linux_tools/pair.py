@@ -310,6 +310,73 @@ def bluez_paired(pad):
     return "Paired: yes" in btctl("info", pad)
 
 
+SLOT_NAMES = {"triangle": 0, "circle": 1, "cross": 2, "square": 3, **{b: i for i, b in enumerate(("△", "○", "✕", "□"))},
+              **{str(i + 1): i for i in range(4)}}
+SLOT_PAIR_WAIT = 120     # s to find the pad in pairing mode
+
+
+def bluez_pads():
+    """Addresses of the DualSense pads BlueZ knows (paired or seen)."""
+    return [m.group(1) for m in re.finditer(r"Device ([0-9A-F:]{17}) .*(?:DualSense|DS)", btctl("devices"))]
+
+
+def pair_slot(pad, slot, apply, wait=SLOT_PAIR_WAIT):
+    """Pair from this PC over Bluetooth while the pad is in pairing mode for one slot (PS + that button held > 5 s).
+    BlueZ's old pairing for the pad is removed first (it keeps one key per device). Without an agent in the same
+    bluetoothctl session BlueZ pairs but does not bond, and then refuses the pad's HID connection."""
+    button = SLOT_BUTTONS[slot]
+    print(f"controller   {pad}")
+    print(f"slot         {button} (PS + {button})")
+    print(f"plan         remove BlueZ's pairing for {pad}, find the pad in pairing mode, pair with an agent, trust")
+    print("note: the pad replaces what slot " + button + " holds; if this PC is in other slots too, only this one keeps a key "
+          "BlueZ has (PS + the other buttons will not connect here until they are paired again)")
+    if not apply:
+        print("\nDry run only. Re-run with --apply.")
+        return True
+    adapter = adapter_addr()
+    if adapter:
+        marker_clear(pad, adapter)                           # BlueZ's key will come from this pairing, not from a USB write
+    btctl("remove", pad)
+    print(f"Switch the pad off (hold PS ~10 s), then hold PS + {button} until the lightbar flashes quickly...", flush=True)
+    p = subprocess.Popen(["bluetoothctl"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+
+    def send(cmd):
+        p.stdin.write(cmd + "\n")
+        p.stdin.flush()
+
+    try:
+        send("agent NoInputNoOutput")
+        send("default-agent")
+        send("scan on")
+        end = time.monotonic() + wait
+        while pad not in btctl("devices") and time.monotonic() < end:
+            time.sleep(1)
+        send("scan off")
+        if pad not in btctl("devices"):
+            print(f"pad not found within {wait} s; nothing paired (BlueZ's old pairing for it is gone: pair again)")
+            return False
+        print("found; pairing", flush=True)
+        send(f"pair {pad}")
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            info = btctl("info", pad)
+            if "Paired: yes" in info and "Bonded: no" not in info:
+                break
+            time.sleep(1)
+        send(f"trust {pad}")
+        time.sleep(1)
+        send("quit")
+        p.wait(5)
+    except (OSError, subprocess.TimeoutExpired):
+        p.kill()
+    info = btctl("info", pad)
+    if "Paired: yes" in info and "Bonded: no" not in info:
+        print(f"Paired into slot {button}. Press PS + {button} to connect.")
+        return True
+    print("pairing did not complete (no bond). Run it again, or pair over the cable with pair --install --force.")
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="actually write to the controller")
@@ -320,7 +387,28 @@ def main():
                          "the pad is written, and stop if it is not")
     ap.add_argument("--install", action="store_true",
                     help="with --apply: also install the BlueZ pairing file with pkexec and delete the staged copy (used by ds_power auto-pairing)")
+    ap.add_argument("--slot", choices=sorted(SLOT_NAMES),
+                    help="pair over Bluetooth into this PS + button slot (triangle/circle/cross/square or 1-4) instead of "
+                         "over USB: the pad must be in pairing mode for it (PS + the button held over 5 s); with --apply")
+    ap.add_argument("--pad", help="with --slot: the pad's Bluetooth address (default: the pad on the cable, or the only "
+                                  "DualSense BlueZ knows)")
     a = ap.parse_args()
+    if a.slot:
+        pad = (a.pad or "").upper()
+        if not pad:
+            try:
+                fd = os.open(find_usb_hidraw(a.device), os.O_RDWR)
+                info = bytearray(20)
+                info[0] = 0x09
+                fcntl.ioctl(fd, ioc(20, 0x07), info)
+                os.close(fd)
+                pad = mac(info[1:7])
+            except (OSError, SystemExit):
+                known = bluez_pads()
+                if len(known) != 1:
+                    sys.exit(f"give the pad's address with --pad (BlueZ knows {len(known)} DualSense pads, none on a cable)")
+                pad = known[0]
+        sys.exit(0 if pair_slot(pad, SLOT_NAMES[a.slot], a.apply) else 1)
     if a.install:
         a.apply = True
 
