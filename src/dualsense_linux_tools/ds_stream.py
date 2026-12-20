@@ -37,9 +37,29 @@ SINK = "dualsense_bt"
 SINK4 = "dualsense_bt_4ch"
 
 
+PW_TIMEOUT = 5   # s; `pw-cli ls Node` once hung for 47 min when a pad dropped, and blocked the supervisor with it
+
+
+def pw_ls_nodes():
+    """Output of `pw-cli ls Node`, or "" when it fails or hangs (a hung call must not stop the caller's loop)."""
+    try:
+        return subprocess.run(["pw-cli", "ls", "Node"], capture_output=True, text=True, timeout=PW_TIMEOUT).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"pw-cli ls Node failed: {e}", flush=True)
+        return ""
+
+
+def pw_run(*cmd):
+    """A PipeWire tool call that gives up after PW_TIMEOUT instead of hanging its caller."""
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=PW_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"{' '.join(cmd[:2])} failed: {e}", flush=True)
+
+
 def pw_nodes():
     """{node.name: (object id, node.description)} of the PipeWire nodes `pw-cli ls Node` lists."""
-    out = subprocess.run(["pw-cli", "ls", "Node"], capture_output=True, text=True).stdout
+    out = pw_ls_nodes()
     nodes, cur, desc = {}, None, ""
     for line in out.splitlines():
         m = re.match(r"\s*id (\d+),", line)
@@ -63,10 +83,10 @@ def ensure_sink(name=SINK, desc="DualSense (Bluetooth)", position="FL FR"):
     if old:
         if old[1] == desc or not name.startswith("dualsense_bt_"):
             return
-        subprocess.run(["pw-cli", "destroy", old[0]], capture_output=True)
+        pw_run("pw-cli", "destroy", old[0])
     props = ('{ factory.name=support.null-audio-sink node.name=%s node.description="%s" media.class=Audio/Sink '
              'object.linger=true audio.position=[%s] monitor.channel-volumes=true }' % (name, desc, position))
-    subprocess.run(["pw-cli", "create-node", "adapter", props], capture_output=True)
+    pw_run("pw-cli", "create-node", "adapter", props)
 
 
 def usb_present(mac=None):
@@ -89,7 +109,7 @@ def pad_sinks(mac):
 
 def remove_sinks(keep_tags=()):
     """Destroy per-pad outputs (dualsense_bt_<tag>, dualsense_bt_4ch_<tag>) of pads not in keep_tags."""
-    out = subprocess.run(["pw-cli", "ls", "Node"], capture_output=True, text=True).stdout
+    out = pw_ls_nodes()
     cur = None
     for line in out.splitlines():
         m = re.match(r"\s*id (\d+),", line)
@@ -98,7 +118,7 @@ def remove_sinks(keep_tags=()):
             continue
         m = re.search(r'node\.name = "dualsense_bt_(?:4ch_)?([0-9a-f]{6})"', line)
         if m and cur and m.group(1) not in keep_tags:
-            subprocess.run(["pw-cli", "destroy", cur], capture_output=True)
+            pw_run("pw-cli", "destroy", cur)
             print(f"removed output {line.split('=')[1].strip()} (pad gone)", flush=True)
 
 
@@ -176,7 +196,7 @@ def usb_audio_node(card=None):
                     and (card is None or p.get("alsa.card") == card):
                 for prof in o.get("info", {}).get("params", {}).get("EnumProfile", []):
                     if prof.get("name") == "pro-audio":
-                        subprocess.run(["wpctl", "set-profile", str(o["id"]), str(prof["index"])], capture_output=True)
+                        pw_run("wpctl", "set-profile", str(o["id"]), str(prof["index"]))
                         print("switched the controller's USB audio card to Pro Audio", flush=True)
                         time.sleep(1.5)
                         return None                                  # the node appears a moment later; the caller retries

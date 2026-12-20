@@ -183,6 +183,16 @@ the built-in speaker (see section 6).
   not clearly louder than 2 and did not distort either; values above 4 were **not tested**. Over USB the 63-byte 0x02
   report with only this field enabled was accepted and changed nothing else (lightbar, player and mute LEDs). `ds-stream`
   sends `speaker_gain` (default 2) at every connect.
+* **Headset microphone over Bluetooth** (black pad, headset with mic in the jack: input `status[1]` bits 0 and 1 both
+  set). In the normal setup, with `ds-stream` running and the output routed to the jack, the Bluetooth mic stream
+  carries the **headset mic without anything forced**: with the pad under a cushion and only the headset capsule
+  rubbed, the level was about -21 dBFS (mono; a 2-channel decode gave two identical channels). `audio_control`
+  (output report, `valid_flag0` bit 7) has, per `dualsensectl`, bit 0 force internal mic, bit 1 force headset mic, bits
+  2/3 echo/noise cancellation, 4-5 output path, 6-7 mic mode (1 chat, 2 asr); `dualsensectl microphone-mode` and
+  `speaker` rewrite the whole byte. Bit 1 works (capsule rubbed: -12 to -19 dBFS). Bit 0 is not confirmed to keep the
+  headset mic out (voice reaches both mics). **Not explained:** while `ds-stream` was stuck (no route sent), both
+  force bits gave exact digital silence, also with someone speaking into the headset mic; one earlier "auto uses the
+  pad's mic" result was discarded (the headset was rubbed in the wrong place).
 * **Vibration attenuation** (output report, `valid_flag1` bit 6, `reduce_motor_power` at common offset 36: bits 0-2
   rumble, bits 4-6 trigger vibration; 0 = full, 7 = weakest; `dualsensectl attenuation R T`). The kernel never sets it.
   On the white pad over Bluetooth, a 1 s kernel FF_RUMBLE at a fixed 0x6000 felt weaker at each of 0, 3 and 7, and almost

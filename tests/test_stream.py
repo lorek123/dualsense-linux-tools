@@ -117,5 +117,14 @@ class AttenuationTests(unittest.TestCase):
         self.run_with({"trigger_attenuation": "2"}).assert_not_called()
 
 
+class PwTimeoutTests(unittest.TestCase):
+    def test_a_hung_pw_cli_returns_empty_instead_of_blocking(self):
+        import unittest.mock as m
+        with m.patch.object(S.subprocess, "run", side_effect=S.subprocess.TimeoutExpired("pw-cli", S.PW_TIMEOUT)):
+            self.assertEqual(S.pw_ls_nodes(), "")
+            self.assertEqual(S.pw_nodes(), {})
+            S.remove_sinks()                                   # nothing to remove, and no exception
+
+
 if __name__ == "__main__":
     unittest.main()
