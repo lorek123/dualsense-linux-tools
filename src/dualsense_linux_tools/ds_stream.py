@@ -11,16 +11,28 @@ Default is a dry run (encodes, does not write). --send writes to the Bluetooth h
 --wav FILE uses a WAV file as the source instead of PipeWire (testing). Stop with Ctrl-C.
 """
 import argparse, collections, os, re, select, signal, subprocess, sys, threading, time, wave
-import numpy as np
 from math import gcd
-from scipy.signal import butter, sosfilt, sosfilt_zi, resample_poly
 
 from . import bt_speaker_test as T
 from . import ds_power as DP
 
 BLOCK, PAD, DECIM = 1024, 32, 16          # captured frames per report; resampler context; 48k -> 3k
 OUT_FRAMES = 960
-ZERO2 = np.zeros((BLOCK, 2))                  # stand-in for an unconverted silent block
+np = butter = sosfilt = sosfilt_zi = resample_poly = ZERO2 = None   # set by load_dsp()
+
+
+def load_dsp():
+    """Import numpy and scipy (about 90 MB and a thread pool) only where audio is converted: the per-pad stream, not
+    the supervisor that only starts those. One BLAS thread: the filters here are small and run every 21 ms."""
+    global np, butter, sosfilt, sosfilt_zi, resample_poly, ZERO2
+    if np is not None:
+        return
+    for v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):
+        os.environ.setdefault(v, "1")
+    import numpy
+    from scipy import signal
+    np, butter, sosfilt, sosfilt_zi, resample_poly = numpy, signal.butter, signal.sosfilt, signal.sosfilt_zi, signal.resample_poly
+    ZERO2 = np.zeros((BLOCK, 2))                # stand-in for an unconverted silent block
 WAKE = threading.Event()                    # set by the stereo reader for every block: the idle loop sleeps on it instead of polling
 INTERVAL = BLOCK / 48000.0                # 21.333 ms
 BUSY = DP.BUSY   # tells ds_power not to idle us off
@@ -477,6 +489,7 @@ def main():
     a = ap.parse_args()
     if a.all:
         return run_all([x for x in sys.argv[1:] if x != "--all"])
+    load_dsp()
     mac = a.pad.lower() if a.pad else None
     sink_name, sink4_name = pad_sinks(mac) if mac else (SINK, SINK4)
     label = pad_label(mac) if mac else "DualSense (Bluetooth)"

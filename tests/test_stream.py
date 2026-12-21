@@ -10,6 +10,8 @@ except ImportError:
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 from dualsense_linux_tools import ds_stream as S  # noqa: E402
 
+S.load_dsp()
+
 
 class PeakTests(unittest.TestCase):
     def test_int16_peak_without_conversion(self):
@@ -134,6 +136,16 @@ class PwTimeoutTests(unittest.TestCase):
             S.ensure_sink("dualsense_bt_test", "x")            # listed and absent: create it
         self.assertEqual(run.call_args[0][:2], ("pw-cli", "create-node"))
 
+
+
+class LightImportTests(unittest.TestCase):
+    def test_the_supervisor_does_not_load_numpy_or_scipy(self):
+        import subprocess
+        code = ("import sys; from dualsense_linux_tools import ds_stream; "
+                "print('numpy' in sys.modules or 'scipy' in sys.modules)")
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                           env={**os.environ, "PYTHONPATH": os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")})
+        self.assertEqual(r.stdout.strip(), "False", r.stderr)
 
 if __name__ == "__main__":
     unittest.main()
