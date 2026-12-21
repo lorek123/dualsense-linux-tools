@@ -85,8 +85,13 @@ class JackRouteTests(unittest.TestCase):
             fifo = os.path.join(d, "hidraw")
             os.mkfifo(fifo)
             a, stop, seen = types.SimpleNamespace(headphone=False), threading.Event(), []
+            orig = S.DP.read_batch
+
+            def per_report(fd, timeout):                     # a pipe joins queued reports; hidraw returns one per read
+                reports, gone = orig(fd, timeout)
+                return [r[i:i + 78] for r in reports for i in range(0, len(r), 78)], gone
             with m.patch.object(S, "set_route", side_effect=lambda a, mac, hp, bt: seen.append((hp, bt))), \
-                    m.patch.object(S, "JACK_SETTLE", settle):
+                    m.patch.object(S, "JACK_SETTLE", settle), m.patch.object(S.DP, "read_batch", per_report):
                 t = threading.Thread(target=S.jack_watch, args=(a, None, lambda: (fifo, True), stop), daemon=True)
                 t.start()
                 w = os.open(fifo, os.O_WRONLY)

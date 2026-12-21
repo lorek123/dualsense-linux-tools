@@ -842,5 +842,32 @@ class PowerAttenuationTest(unittest.TestCase):
         for conf in ({}, {"rumble_attenuation": 0}, {"rumble_attenuation": 8}, {"rumble_attenuation": True}, {"trigger_attenuation": "2"}):
             self.sent(conf).assert_not_called()
 
+
+class ReadBatchTest(unittest.TestCase):
+    """read_batch: one wakeup per batch; every queued report comes back, in order (a SOCK_SEQPACKET pair keeps
+    report boundaries like hidraw)."""
+    def setUp(self):
+        import socket
+        self.a, self.b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.a.setblocking(False)
+        self.addCleanup(self.a.close)
+
+    def test_returns_all_queued_reports_in_order(self):
+        for i in range(5):
+            self.b.send(bytes([0x31, i]) + bytes(76))
+        reports, gone = DP.read_batch(self.a.fileno(), 0.5)
+        self.assertEqual([r[1] for r in reports], [0, 1, 2, 3, 4])
+        self.assertFalse(gone)
+
+    def test_nothing_to_read_is_not_gone(self):
+        self.assertEqual(DP.read_batch(self.a.fileno(), 0.01), ([], False))
+
+    def test_closed_device_is_gone(self):
+        self.b.send(b"\x31" + bytes(77))
+        self.b.close()
+        reports, gone = DP.read_batch(self.a.fileno(), 0.5)
+        self.assertEqual(len(reports), 1)
+        self.assertTrue(gone)
+
 if __name__ == "__main__":
     unittest.main()

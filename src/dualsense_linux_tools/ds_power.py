@@ -331,6 +331,29 @@ MUTE_BIT = 0x04
 BT_MUTE_BYTE, USB_MUTE_BYTE = 11, 10   # ButtonMute is bit 2 of byte 9 of the state: after 2 header bytes in 0x31 (BT), after 1 in 0x01 (USB)
 
 
+READ_BATCH = 0.04   # s: let reports queue before reading them (hidraw keeps 64 per reader: about 80 ms over Bluetooth)
+
+
+def read_batch(fd, timeout):
+    """Wait up to `timeout` for input, then READ_BATCH more, and return (every queued report, gone). One wakeup per batch
+    instead of one per report: the pad sends about 770 a second over Bluetooth, and reading them one by one cost a watcher
+    about 2.5 % of a core while the pad sat idle. `fd` must be non-blocking."""
+    if not select.select([fd], [], [], timeout)[0]:
+        return [], False
+    time.sleep(READ_BATCH)
+    out = []
+    while True:
+        try:
+            d = os.read(fd, 1024)
+        except BlockingIOError:
+            return out, False
+        except OSError:
+            return out, True
+        if not d:                                            # end of file (a pipe in tests; hidraw never returns this)
+            return out, True
+        out.append(d)
+
+
 def mute_pressed(prev, d, byte):
     """The mute button went down between two input reports."""
     return prev is not None and bool(d[byte] & MUTE_BIT) and not (prev[byte] & MUTE_BIT)
@@ -498,11 +521,8 @@ def cable_mute_watch(a, mac, usbdir):
     prev = None
     try:
         while True:
-            if select.select([fd], [], [], 1.0)[0]:
-                try:
-                    d = os.read(fd, 1024)
-                except OSError:
-                    break
+            reports, gone = read_batch(fd, 1.0)
+            for d in reports:
                 if d[0] == 0x01 and len(d) == 64:
                     if mute_pressed(prev, d, USB_MUTE_BYTE):
                         muted = not muted
@@ -510,7 +530,7 @@ def cable_mute_watch(a, mac, usbdir):
                         card = card if card is not None else usb_alsa_card(usbdir)
                         set_usb_mute(a, mac, card, muted)
                     prev = d
-            elif not os.path.exists(node):
+            if gone or (not reports and not os.path.exists(node)):
                 break
     finally:
         os.close(fd)
@@ -781,11 +801,8 @@ def watch(a, dev, fd, mac=None):
             last = now
             if dimmed:                                   # GUI / streaming / recording is using the pad
                 dimmed = restore(a, mac)
-        if select.select([fd], [], [], 0.5)[0]:
-            try:
-                d = os.read(fd, 1024)
-            except OSError:
-                break
+        reports, gone = read_batch(fd, 0.5)
+        for d in reports:
             if mic.frame(d, now):
                 print("microphone stream ended: re-sending the mute state", flush=True)
                 reassert_pad_mute(a, mac, muted)
@@ -798,6 +815,8 @@ def watch(a, dev, fd, mac=None):
                     if dimmed:
                         dimmed = restore(a, mac)
                 prev = d
+        if gone:
+            break
         idle = now - last
         if not dimmed and idle > a.dim_after:
             print(f"idle {idle:.0f}s: dimming", flush=True)

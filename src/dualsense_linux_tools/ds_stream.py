@@ -10,7 +10,7 @@ Route/volume are separate: dualsensectl speaker internal|headphone; dualsensectl
 Default is a dry run (encodes, does not write). --send writes to the Bluetooth hidraw node.
 --wav FILE uses a WAV file as the source instead of PipeWire (testing). Stop with Ctrl-C.
 """
-import argparse, collections, os, re, select, signal, subprocess, sys, threading, time, wave
+import argparse, collections, os, re, signal, subprocess, sys, threading, time, wave
 from math import gcd
 
 from . import bt_speaker_test as T
@@ -293,17 +293,13 @@ def jack_watch(a, mac, nodes, stop):
             continue
         try:
             while not stop.is_set():
-                if not select.select([fd], [], [], 0.5)[0]:
-                    if not os.path.exists(node):
-                        break
-                    continue
-                try:
-                    d = os.read(fd, 128)
-                except OSError:
+                reports, gone = DP.read_batch(fd, 0.5)       # one wakeup per batch, not per report: the jack is slow
+                states = [s for s in map(jack_state, reports) if s is not None]
+                if gone or (not reports and not os.path.exists(node)):
                     break
-                hp = jack_state(d)
-                if hp is None:
+                if not states:
                     continue
+                hp = states[-1]
                 now = time.monotonic()
                 if hp != cand:
                     cand, since = hp, now
