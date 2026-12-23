@@ -15,6 +15,17 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 from dualsense_linux_tools import ds_power as DP  # noqa: E402
 
 
+def has_gtk():
+    """The settings app's bindings: `gi` alone is not enough, GTK 4 and libadwaita need their typelibs."""
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+    except (ImportError, ValueError):
+        return False
+    return True
+
+
 class AddrTest(unittest.TestCase):
     pad = bytes([0x33, 0x22, 0x11, 0xCC, 0xBB, 0xAA])           # aa:bb:cc:11:22:33, little endian
 
@@ -505,8 +516,11 @@ class MissingDualsensectlTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - t0, 5)
             finally:
                 os.environ["PATH"], DP.CTL_TIMEOUT = old, old_t
-            time.sleep(0.3)
-            out = subprocess.run(["pgrep", "-f", "^sleep 61.37$"], capture_output=True, text=True).stdout
+            for _ in range(50):                                # in a container PID 1 may take seconds to reap it
+                out = subprocess.run(["pgrep", "-f", "^sleep 61.37$"], capture_output=True, text=True).stdout
+                if not out.strip():
+                    break
+                time.sleep(0.1)
             self.assertEqual(out.strip(), "")                  # the grandchild went with the group
 
     def test_session_closes_its_fd_when_the_watcher_raises(self):
@@ -672,7 +686,7 @@ class InstallersPointAtRealFilesTest(unittest.TestCase):
     def test_checkout_service_commands_start(self):
         from dualsense_linux_tools import setup_cmd
         for sub in ("power", "stream", "gui"):
-            if sub == "gui" and importlib.util.find_spec("gi") is None:
+            if sub == "gui" and not has_gtk():
                 continue                                       # the settings app needs the distribution's GTK bindings
             cmd = setup_cmd.launcher(sub).split()          # env PYTHONPATH=... python -m dualsense_linux_tools <sub>
             r = subprocess.run(cmd + ["--help"], capture_output=True, text=True, timeout=60,
@@ -996,6 +1010,121 @@ class CablePadsThreadsTest(unittest.TestCase):
             finally:
                 sys.setswitchinterval(old)
         self.assertEqual(errors, [])
+
+
+class UnknownCableTest(unittest.TestCase):
+    def test_an_unreadable_cable_pad_blocks_bluetooth_only_for_a_while(self):
+        m = unittest.mock
+        with m.patch.object(DP, "usb_devices", return_value=["d"]), m.patch.object(DP, "usb_key", return_value=(1, 2)), \
+                m.patch.object(DP, "usb_hidraw_of", return_value=None), m.patch.dict(DP._usb_unknown, clear=True), \
+                m.patch.object(DP.time, "monotonic", return_value=100.0) as now:
+            unknown = DP.cable_pads()[1]
+            self.assertEqual(DP.undecided(unknown), ["d"])
+            now.return_value = 100.0 + DP.UNKNOWN_GRACE + 1
+            unknown = DP.cable_pads()[1]
+            self.assertEqual((unknown, DP.undecided(unknown)), (["d"], []))
+            with m.patch.object(DP, "usb_devices", return_value=[]):
+                DP.cable_pads()
+            self.assertEqual(DP._usb_unknown, {})               # a new plug-in starts afresh
+
+
+class MainLoopTest(unittest.TestCase):
+    def test_a_stuck_cable_pad_does_not_hold_up_the_others(self):
+        """One pad's connect commands hang; a second cable pad and a Bluetooth pad are still served, each once."""
+        import threading
+        m = unittest.mock
+        other, bt = "aa:bb:cc:44:55:66", "aa:bb:cc:77:88:99"
+        release, lock, seen = threading.Event(), threading.Lock(), []
+
+        def note(kind, mac):
+            with lock:
+                seen.append((kind, mac))
+
+        def colour(a, mac=None):
+            note("colour", mac)
+            if mac == MAC:
+                release.wait(10)
+
+        class NoUevents:
+            def wait(self, timeout):
+                time.sleep(0.02)
+        with m.patch.object(sys, "argv", ["ds-power", "--max-seconds", "0.6"]), m.patch.object(DP, "load_config", return_value={}), \
+                m.patch.object(DP, "Uevents", NoUevents), m.patch.object(DP, "prefer_usb"), \
+                m.patch.object(DP, "cable_pads", return_value=({MAC: "d1", other: "d2"}, [])), \
+                m.patch.object(DP, "bt_pads", return_value={bt: "/dev/x"}), m.patch.object(DP, "usb_hidraw_of", return_value="n"), \
+                m.patch.object(DP, "usb_alsa_card", return_value=None), m.patch.object(DP, "apply_saved_colour", side_effect=colour), \
+                m.patch.object(DP, "ctl", return_value=0), m.patch.object(DP, "mute_mic", side_effect=lambda a, **k: note("mic", k["mac"])), \
+                m.patch.object(DP, "cable_mute_watch", side_effect=lambda a, mac, d: (note("watch", mac), release.wait(10))), \
+                m.patch.object(DP, "run_session", side_effect=lambda a, dev, mac: (note("bt", mac), release.wait(10))):
+            try:
+                t0 = time.monotonic()
+                DP.main()
+                took, now = time.monotonic() - t0, sorted(seen)
+            finally:
+                release.set()
+                time.sleep(0.1)
+        self.assertLess(took, 3)
+        self.assertEqual(now, sorted([("colour", MAC), ("colour", other), ("mic", other), ("watch", other), ("bt", bt)]))
+
+
+@unittest.skipUnless(has_gtk(), "GTK 4 / libadwaita bindings not installed")
+class ConfigSaveTest(unittest.TestCase):
+    def setUp(self):
+        from dualsense_linux_tools import ds_gui
+        self.G = ds_gui
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, "config.json")
+        for name, v in (("CONF_DIR", tmp.name), ("CONF", self.path)):
+            p = unittest.mock.patch.object(ds_gui, name, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def write(self, c):
+        with open(self.path, "w") as f:
+            json.dump(c, f)
+
+    def read(self):
+        with open(self.path) as f:
+            return json.load(f)
+
+    def test_hand_edits_survive_a_save_from_the_app(self):
+        self.write({"amp": 0.5, "lightbars": {"a": [1, 1, 1, 1], "b": [2, 2, 2, 2]}, "host_names": {"x": "PS5", "y": "TV"}})
+        c = self.G.load_conf()
+        self.write({"amp": 0.7, "haptics_cutoff": 90, "pad_names": {"a": "Mine"},
+                    "lightbars": {"a": [1, 1, 1, 1], "b": [9, 9, 9, 9]}, "host_names": {"x": "PS5", "y": "TV"}})
+        c["dim_after"] = 90
+        c["lightbars"]["a"] = [3, 3, 3, 3]
+        c["host_names"] = {"x": "PS5"}
+        self.G.save_conf(c)
+        want = {"amp": 0.7, "haptics_cutoff": 90, "pad_names": {"a": "Mine"}, "dim_after": 90,
+                "lightbars": {"a": [3, 3, 3, 3], "b": [9, 9, 9, 9]}, "host_names": {"x": "PS5"}}
+        self.assertEqual(self.read(), want)
+        c["dim_after"] = 60                                    # back to the default is a change too
+        self.G.save_conf(c)
+        self.assertEqual(self.read(), {**want, "dim_after": 60})
+
+    def test_a_broken_hand_edit_is_kept_aside(self):
+        self.write({"amp": 0.5, "pad_names": {"a": "Mine"}})
+        c = self.G.load_conf()
+        with open(self.path, "w") as f:
+            f.write('{"amp": 0.7,,}')
+        c["dim_after"] = 90
+        self.G.save_conf(c)
+        self.assertEqual((self.read()["dim_after"], self.read()["pad_names"]), (90, {"a": "Mine"}))
+        with open(self.path + ".bad") as f:
+            self.assertEqual(f.read(), '{"amp": 0.7,,}')
+
+    def test_a_symlinked_config_stays_a_symlink(self):
+        real = self.path + ".real"
+        self.write({"amp": 0.5})
+        os.rename(self.path, real)
+        os.symlink(real, self.path)
+        c = self.G.load_conf()
+        c["amp"] = 0.6
+        self.G.save_conf(c)
+        self.assertTrue(os.path.islink(self.path))
+        self.assertEqual(self.read()["amp"], 0.6)
 
 
 if __name__ == "__main__":

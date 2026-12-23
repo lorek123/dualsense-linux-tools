@@ -158,6 +158,16 @@ class StopTests(unittest.TestCase):
         self.assertIsNone(S.open_pad(None))
         self.assertIsNone(S.open_pad("/dev/does-not-exist"))
 
+    def test_end_proc_reaps_a_child_even_when_its_pipe_is_broken(self):
+        import subprocess
+        p = subprocess.Popen(["sh", "-c", "exec 0<&-; exec sleep 30"], stdin=subprocess.PIPE)
+        q = subprocess.Popen(["true"], stdin=subprocess.PIPE)
+        q.wait()
+        q.stdin.write(b"x")                                      # buffered: close() raises BrokenPipeError
+        for child in (p, q):
+            S.end_proc(child)
+            self.assertIsNotNone(child.returncode)
+
     def test_sigterm_ends_an_idle_stream_through_its_cleanup(self):
         """The supervisor and systemd send SIGTERM; a paused stream still holds one silent block."""
         import signal

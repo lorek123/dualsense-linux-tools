@@ -257,7 +257,7 @@ over Bluetooth by feel/eye: adaptive trigger effects `feedback`, `weapon`, `vibr
 brightness; player LEDs (**needs the `instant` argument**); mic LED. Findings:
 
 * `lightbar on` restores the default colour, not the last one; send the full `R G B BRIGHTNESS` instead.
-* **`led-brightness` has no visible effect** on this pad (tried with and without re-sending the LED pattern).
+* `led-brightness` first seemed to have no visible effect; a later check by eye showed that it dims the player and mute LEDs (section 6).
 * Steam or another program can overwrite these output reports (**not tested**: Steam is not installed here).
 
 ---

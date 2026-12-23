@@ -99,7 +99,8 @@ class UsbCtrl(ctypes.Structure):                         # struct usbdevfs_ctrlt
 
 _usb_ids = {}                          # (bus, device number) -> pad address; the number changes on every plug-in
 _usb_try = {}                          # (bus, device number) -> [attempts, earliest next attempt]
-_usb_lock = threading.Lock()           # guards both: the main loop, every watcher and the GUI's workers call cable_pads()
+_usb_unknown = {}                      # (bus, device number) -> when a cable pad was first seen without a known address
+_usb_lock = threading.Lock()           # guards all three: the main loop, every watcher and the GUI's workers call cable_pads()
 
 
 def usb_devices():
@@ -182,11 +183,24 @@ def cable_pads():
             pads[mac] = d
         else:
             unknown.append(d)
+            with _usb_lock:
+                _usb_unknown.setdefault(key, time.monotonic())
     with _usb_lock:
-        for known in (_usb_ids, _usb_try):
+        for known in (_usb_ids, _usb_try, _usb_unknown):
             for k in [k for k in known if k not in live]:
                 del known[k]
     return pads, unknown
+
+
+UNKNOWN_GRACE = 15.0       # s: long enough for two attempts of prefer_usb to read the address
+
+
+def undecided(unknown):
+    """Of the cable pads with an unknown address, those still being identified. While there is one, any Bluetooth pad may be
+    it; one that stays unreadable must not suspend the other pads' Bluetooth sessions until it is unplugged."""
+    now = time.monotonic()
+    with _usb_lock:
+        return [d for d in unknown if now - _usb_unknown.get(usb_key(d), now) < UNKNOWN_GRACE]
 
 
 def usb_pads():
@@ -542,6 +556,7 @@ def cable_mute_watch(a, mac, usbdir):
 
 
 AUTO_PAIR_TIMEOUT = 90
+_pair_lock = threading.Lock()                               # one pairing at a time: each may restart bluetoothd
 
 
 def kill_group(p, grace=10.0):
@@ -619,6 +634,23 @@ def ctl(*args, run=True, mac=None):
     return 0
 
 
+def cable_connect(a, mac, d, node, ready):
+    """Everything a pad on a cable gets once per plug-in. Runs in a thread per pad: a stuck dualsensectl or an unanswered
+    password prompt may take minutes, and the main loop has other pads to serve."""
+    apply_saved_colour(a, mac)
+    apply_led_brightness(a, mac)
+    apply_attenuation(a, mac)
+    apply_player_leds(a, mac)
+    if a.mic_muted:
+        mute_mic(a, usb=True, mac=mac, card=usb_alsa_card(d))
+    else:                                                    # a switch left off (e.g. restored by alsactl) must not mute it
+        usb_capture(usb_alsa_card(d), False, run=a.run)
+    ready.add(mac)                                           # the mute state is settled: cable_mute_watch may start from it
+    if a.auto_pair:
+        with _pair_lock:
+            auto_pair(a, mac, node)
+
+
 def main():
     cfg = load_config()
     ap = argparse.ArgumentParser()
@@ -638,39 +670,28 @@ def main():
     sessions = {}
     uev = Uevents()
     cable_watchers = {}
-    mic_done, pair_tried, light_done = set(), set(), set()                     # cable pads handled during this plug-in
+    cable_done, cable_ready, cable_workers = set(), set(), {}                  # cable pads handled during this plug-in
     while True:
         if a.max_seconds and time.monotonic() > a.max_seconds_deadline:
             return
         cable, unknown = cable_pads()
-        mic_done &= set(cable)
-        light_done &= set(cable)
-        pair_tried &= set(cable)
+        cable_done &= set(cable)
+        cable_ready &= set(cable)
         for mac, d in cable.items():                         # per cable pad, once its USB input interface is up
             node = usb_hidraw_of(d)
-            if node and mac not in light_done:
-                light_done.add(mac)
-                apply_saved_colour(a, mac)
-                apply_led_brightness(a, mac)
-                apply_attenuation(a, mac)
-                apply_player_leds(a, mac)
-            if node and mac not in mic_done:
-                mic_done.add(mac)
-                if a.mic_muted:
-                    mute_mic(a, usb=True, mac=mac, card=usb_alsa_card(d))
-                else:                                        # a switch left off (e.g. restored by alsactl) must not mute it
-                    usb_capture(usb_alsa_card(d), False, run=a.run)
-            elif node and a.auto_pair and mac not in pair_tried:
-                pair_tried.add(mac)
-                auto_pair(a, mac, node)
-            if node and not cable_watchers.get(mac, threading.Thread()).is_alive():
+            if node and mac not in cable_done and not cable_workers.get(mac, threading.Thread()).is_alive():
+                cable_done.add(mac)
+                cable_ready.discard(mac)                     # a worker of the previous plug-in may have added it late
+                cable_workers[mac] = threading.Thread(target=cable_connect, args=(a, mac, d, node, cable_ready), daemon=True)
+                cable_workers[mac].start()
+            if node and mac in cable_ready and not cable_watchers.get(mac, threading.Thread()).is_alive():
                 cable_watchers[mac] = threading.Thread(target=cable_mute_watch, args=(a, mac, d), daemon=True)
                 cable_watchers[mac].start()
         if cable or unknown:
             prefer_usb(a)
             cable, unknown = cable_pads()
         for mac, dev in bt_pads().items():                   # one watcher per connected Bluetooth pad
-            if a.prefer_usb and (mac in cable or unknown):
+            if a.prefer_usb and (mac in cable or undecided(unknown)):
                 continue                                     # that pad uses USB (idle saving does not apply); with a cable pad of unknown address do not guess
             t = sessions.get(mac)
             if t is None or not t.is_alive():
@@ -855,7 +876,7 @@ def watch(a, dev, fd, mac=None):
         if a.prefer_usb and now - last_usb > 2:
             last_usb = now
             cable, unknown = cable_pads()
-            if mac in cable or unknown:
+            if mac in cable or undecided(unknown):
                 break                                        # main loop switches this pad to USB
         if busy(mac=mac):
             last = now
