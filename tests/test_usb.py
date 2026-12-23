@@ -869,5 +869,134 @@ class ReadBatchTest(unittest.TestCase):
         self.assertEqual(len(reports), 1)
         self.assertTrue(gone)
 
+
+MAC = "aa:bb:cc:11:22:33"
+
+
+def state_report(lx=0x80, ly=0x80, l2=0, buttons=8, tag=1):
+    d = bytearray(78)
+    d[0], d[1] = 0x31, 0x50 | tag
+    d[2:6], d[6], d[9] = bytes([lx, ly, 0x80, 0x80]), l2, buttons
+    return bytes(d)
+
+
+class ActiveTest(unittest.TestCase):
+    def test_drift_is_not_activity_but_a_held_stick_or_trigger_is(self):
+        rest = state_report()
+        self.assertFalse(DP.active(None, rest, 6))
+        self.assertFalse(DP.active(rest, state_report(lx=0x85), 6))
+        for held in (state_report(lx=0xFF), state_report(ly=0), state_report(l2=200)):
+            self.assertTrue(DP.active(held, held, 6))
+        self.assertTrue(DP.active(rest, state_report(buttons=0x28), 6))
+
+
+class WatchTest(unittest.TestCase):
+    """The idle state machine on a fake pad: a SOCK_SEQPACKET pair keeps report boundaries like hidraw."""
+
+    def run_watch(self, reports, conf=None, every=0.01):
+        """Feed `reports` one by one, then hang up; returns the dualsensectl calls, in order."""
+        import socket
+        import threading
+        import types
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        a.setblocking(False)
+        self.addCleanup(a.close)
+        args = types.SimpleNamespace(run=True, dead=6, dim_after=0.3, off_after=0, max_seconds=0, prefer_usb=False, mic_muted=False)
+        calls = []
+
+        def feed():
+            for r in reports:
+                b.send(r)
+                time.sleep(every)
+            b.close()
+        m = unittest.mock
+        with tempfile.TemporaryDirectory() as d, m.patch.object(DP, "MUTE_STATE", os.path.join(d, "ds-muted")), \
+                m.patch.object(DP, "BUSY", os.path.join(d, "ds-busy")), m.patch.object(DP, "load_config", return_value=conf or {}), \
+                m.patch.object(DP, "kernel_player_leds", return_value=3), m.patch.object(DP, "cable_pads", return_value=({}, [])), \
+                m.patch.object(DP.threading, "Timer"), m.patch.object(DP, "ctl", side_effect=lambda *c, **k: calls.append(c) or 0):
+            t = threading.Thread(target=feed)
+            t.start()
+            DP.watch(args, "fake", a.fileno(), MAC)
+            t.join()
+        return calls
+
+    def test_idle_dims_and_activity_restores_without_touching_the_mic(self):
+        calls = self.run_watch([state_report()] * 60 + [state_report(buttons=0x28)] * 10)
+        self.assertEqual(calls[-4:], [("lightbar", "off"), ("player-leds", "0", "instant"),
+                                      ("lightbar", "on"), ("player-leds", "3", "instant")])
+        self.assertNotIn("microphone", [c[0] for c in calls])
+
+    def test_a_held_stick_never_dims(self):
+        self.assertNotIn(("lightbar", "off"), self.run_watch([state_report(lx=0xFF)] * 80))
+
+    def test_a_slow_small_movement_never_dims(self):
+        """One step per report, too little for a report-to-report comparison and inside the held zone."""
+        sweep = [state_report(lx=0x80 + abs(i % 60 - 30)) for i in range(80)]
+        self.assertNotIn(("lightbar", "off"), self.run_watch(sweep))
+
+    def test_a_press_counts_while_the_stick_reads_0xd4(self):
+        """0xD4 there is also the first byte of a mic frame; only the type nibble tells them apart."""
+        calls = self.run_watch([state_report(ly=0xD4)] * 80)
+        self.assertNotIn(("lightbar", "off"), calls)
+
+    def test_a_lightbar_switched_off_stays_off(self):
+        calls = self.run_watch([state_report()] * 60 + [state_report(buttons=0x28)] * 10,
+                               {"lightbars_off": [MAC], "lightbars": {MAC: [1, 2, 3, 255]}, "player_leds": {MAC: 5}})
+        self.assertEqual({c for c in calls if c[0] == "lightbar"}, {("lightbar", "off")})
+        self.assertEqual(calls[-1], ("player-leds", "5", "instant"))
+
+
+class PlayerLedsTest(unittest.TestCase):
+    def test_pattern_is_read_from_the_pads_own_led_nodes(self):
+        with tempfile.TemporaryDirectory() as root:
+            for hid, mac, lit in ((3, "aa:bb:cc:44:55:66", (3,)), (4, MAC.upper(), (2, 4))):
+                dev = os.path.join(root, f"hidraw{hid}", "device")
+                for n in range(1, 6):
+                    led = os.path.join(dev, "leds", f"input{hid}:white:player-{n}")
+                    os.makedirs(led)
+                    with open(os.path.join(led, "brightness"), "w") as f:
+                        f.write("1\n" if n in lit else "0\n")
+                with open(os.path.join(dev, "uevent"), "w") as f:
+                    f.write(f"HID_NAME=x\nHID_UNIQ={mac}\n")
+            self.assertEqual(DP.kernel_player_leds(MAC, root), 2)
+            self.assertEqual(DP.kernel_player_leds("aa:bb:cc:44:55:66", root), 1)
+            self.assertIsNone(DP.kernel_player_leds("aa:bb:cc:77:88:99", root))
+
+    def test_saved_choice_wins_and_bad_values_do_not(self):
+        m = unittest.mock
+        for conf, want in (({"player_leds": {MAC: 0}}, 0), ({"player_leds": {MAC: "4"}}, 2), ({"player_leds": 7}, 2), ({}, 2)):
+            with m.patch.object(DP, "load_config", return_value=conf), m.patch.object(DP, "kernel_player_leds", return_value=2):
+                self.assertEqual(DP.player_leds(MAC), want)
+
+
+class CablePadsThreadsTest(unittest.TestCase):
+    def test_many_threads_while_cables_come_and_go(self):
+        import random
+        import threading
+        errors, end = [], time.monotonic() + 1.5
+
+        def work():
+            try:
+                while time.monotonic() < end:
+                    DP.cable_pads()
+            except Exception as e:
+                errors.append(repr(e))
+        m = unittest.mock
+        old = sys.getswitchinterval()
+        with m.patch.object(DP, "usb_devices", side_effect=lambda: random.sample(range(400), 200)), \
+                m.patch.object(DP, "usb_key", side_effect=lambda d: (1, d)), m.patch.object(DP, "usb_hidraw_of", return_value="x"), \
+                m.patch.object(DP, "hidraw_addr", return_value=MAC), m.patch.dict(DP._usb_ids, clear=True):
+            sys.setswitchinterval(1e-6)
+            try:
+                threads = [threading.Thread(target=work) for _ in range(6)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+            finally:
+                sys.setswitchinterval(old)
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

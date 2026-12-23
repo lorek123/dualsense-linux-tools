@@ -153,12 +153,20 @@ def restart_delay(prev, lived):
     return RESTART_MIN if lived >= RESTART_STABLE else min(max(prev, RESTART_MIN / 2) * 2, RESTART_MAX)
 
 
+def set_on_stop_signal(*events):
+    """Set `events` on SIGINT and SIGTERM (systemd, the --all supervisor). From a thread of its own: a handler runs inside
+    the main thread, which may hold the lock of the very event it waits on, and set() would then never return."""
+    def handler(*_):
+        threading.Thread(target=lambda: [e.set() for e in events], daemon=True).start()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, handler)
+
+
 def run_all(argv):
     """Service mode: one child process (own outputs, own encoder, own link) per connected pad."""
     children, stop = {}, threading.Event()
     began, delay, not_before = {}, {}, {}
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
-    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    set_on_stop_signal(stop)
     remove_sinks({DP.pad_tag(m) for m in DP.connected_pads()})   # leftovers of pads that are gone
     try:
         while not stop.is_set():
@@ -451,6 +459,14 @@ def reader_wav(q, path, stop, q4=None):
     stop.set()
 
 
+def open_pad(node):
+    """The pad's hidraw node opened for writing, or None: it may be gone, or its ACL not set yet right after a connect."""
+    try:
+        return os.open(node, os.O_WRONLY) if node else None
+    except OSError:
+        return None
+
+
 def main():
     cfg = load_config()
     ap = argparse.ArgumentParser()
@@ -502,7 +518,7 @@ def main():
     dev = pad_hidraw()
     if a.send and not dev and not a.wait and not (a.usb and usb_present(mac)):
         sys.exit("No Bluetooth DualSense hidraw node found.")
-    fd = os.open(dev, os.O_WRONLY) if a.send and dev else None   # reopened later if the link comes and goes
+    fd = open_pad(dev) if a.send else None                       # reopened later if the link comes and goes
     usb_proc, usb_mode, mode_checked, usb_retry, last_link = None, False, 0.0, 0.0, None
     lib, enc = T.make_encoder()
     sos = butter(4, a.cutoff, btype="low", fs=48000, output="sos")
@@ -528,7 +544,7 @@ def main():
             d = DP.usb_pads().get(mac) if mac else None
             return (DP.usb_hidraw_of(d) if d else None), False
         threading.Thread(target=jack_watch, args=(a, mac, nodes, stop), daemon=True).start()
-    signal.signal(signal.SIGINT, lambda *_: (stop.set(), WAKE.set()))
+    set_on_stop_signal(stop, WAKE)
 
     silent_op, silent_hap = pcm_to_opus(lib, enc, np.zeros((OUT_FRAMES, 2)), 1.0), bytes(128)
     prev_tail, pending = np.zeros((PAD, 2)), None
@@ -542,8 +558,7 @@ def main():
         nonlocal seq, counter, n_sent
         nonlocal fd
         if fd is None and a.send and not usb_mode:
-            dv = pad_hidraw()
-            fd = os.open(dv, os.O_WRONLY) if dv else None
+            fd = open_pad(pad_hidraw())
         if fd is not None:
             try:
                 os.write(fd, build_report(seq, counter, opus, hap, a.headphone, a.depth))
@@ -562,6 +577,8 @@ def main():
             if a.seconds and time.monotonic() - t_start > a.seconds:
                 break
             if not q and not active:
+                if stop.is_set():
+                    break                                            # `pending` still holds a silent block: nothing to finish
                 WAKE.wait(0.25)                                      # woken per block; the timeout only serves the stop checks
                 WAKE.clear()
                 continue

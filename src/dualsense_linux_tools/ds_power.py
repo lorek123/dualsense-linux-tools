@@ -2,12 +2,12 @@
 """Idle power saving for a Bluetooth DualSense (what a PS5 does: dim, then power off).
 
 Watches the 0x31 input reports on the BT hidraw node. Stick drift is ignored (dead zone);
-buttons, triggers and sticks moved past the threshold count as activity.
+buttons, triggers and sticks moved past the threshold count as activity, and so does holding a stick or trigger.
   mute button            : toggles the mute LED and writes 1/0 to $XDG_RUNTIME_DIR/ds-muted. It does NOT
                            start the mic stream: with the mic on, hid-playstation reports phantom stick/button input.
                            On a cable it also switches the pad's sound card capture off/on (what really silences
                            the USB mic) and re-sends the pad's own mic-mute bit after the kernel has flipped it
-  idle > --dim-after     : lightbar off, player LEDs off, mic off (restored on activity)
+  idle > --dim-after     : lightbar off, player LEDs off (restored on activity)
   idle > --off-after     : dualsensectl power-off (press PS to wake)
 Dry-run by default; pass --run to act. --off-after 0 disables power-off.
 """
@@ -99,6 +99,7 @@ class UsbCtrl(ctypes.Structure):                         # struct usbdevfs_ctrlt
 
 _usb_ids = {}                          # (bus, device number) -> pad address; the number changes on every plug-in
 _usb_try = {}                          # (bus, device number) -> [attempts, earliest next attempt]
+_usb_lock = threading.Lock()           # guards both: the main loop, every watcher and the GUI's workers call cable_pads()
 
 
 def usb_devices():
@@ -169,20 +170,22 @@ def cable_pads():
     for d in usb_devices():
         key = usb_key(d)
         live.add(key)
-        mac = _usb_ids.get(key)
+        with _usb_lock:
+            mac = _usb_ids.get(key)
         if mac is None:
             node = usb_hidraw_of(d)
             mac = hidraw_addr(node) if node else None
             if mac and key:
-                _usb_ids[key] = mac
+                with _usb_lock:
+                    _usb_ids[key] = mac
         if mac:
             pads[mac] = d
         else:
             unknown.append(d)
-    for k in [k for k in _usb_ids if k not in live]:
-        del _usb_ids[k]
-    for k in [k for k in _usb_try if k not in live]:
-        del _usb_try[k]
+    with _usb_lock:
+        for known in (_usb_ids, _usb_try):
+            for k in [k for k in known if k not in live]:
+                del known[k]
     return pads, unknown
 
 
@@ -274,7 +277,8 @@ def prefer_usb(a):
         key = usb_key(d)
         if key is None or usb_hidraw_of(d):
             continue                                             # USB already works
-        st = _usb_try.setdefault(key, [0, 0.0])
+        with _usb_lock:
+            st = _usb_try.setdefault(key, [0, 0.0])
         if st[0] >= 6 or time.monotonic() < st[1]:
             continue
         st[0] += 1
@@ -291,7 +295,8 @@ def prefer_usb(a):
                 if mac is None and len(pads) == 1 and len(usb_devices()) == 1:
                     mac = next(iter(pads))                       # one cable, one Bluetooth pad: no doubt who is who
                 if mac:
-                    _usb_ids[key] = mac
+                    with _usb_lock:
+                        _usb_ids[key] = mac
                     print(f"USB cable {os.path.basename(d)}: pad {mac.upper()}", flush=True)
                 if mac in pads:
                     print(f"USB cable: dropping Bluetooth ({mac.upper()}) so the pad runs over USB", flush=True)
@@ -580,12 +585,19 @@ def auto_pair(a, mac, node):
         print(f"auto-pair: failed (exit {r.returncode}); will retry after the cable is replugged", flush=True)
 
 
-def active(prev, cur, dead):
-    if prev is None:
-        return False
-    if any(abs(cur[i] - prev[i]) > dead for i in STICK + TRIG):
+HELD = 40                  # stick distance from the centre (0x80) or trigger pull that counts as held; far above stick drift
+
+
+def active(base, cur, dead):
+    """Is somebody using the pad? `base` is the report of the last activity, not the previous one: at about 770 reports a
+    second a normal stick movement changes less than `dead` from one report to the next."""
+    if any(abs(cur[i] - 0x80) > HELD for i in STICK) or any(cur[i] > HELD for i in TRIG):
         return True
-    return any(cur[i] != prev[i] for i in BUTTONS)
+    if base is None:
+        return False
+    if any(abs(cur[i] - base[i]) > dead for i in STICK + TRIG):
+        return True
+    return any(cur[i] != base[i] for i in BUTTONS)
 
 
 def ctl(*args, run=True, mac=None):
@@ -641,6 +653,7 @@ def main():
                 apply_saved_colour(a, mac)
                 apply_led_brightness(a, mac)
                 apply_attenuation(a, mac)
+                apply_player_leds(a, mac)
             if node and mac not in mic_done:
                 mic_done.add(mac)
                 if a.mic_muted:
@@ -695,14 +708,64 @@ def saved_colour(mac=None):
     return None                                               # a hand-edited config must not crash the service
 
 
+def lightbar_args(mac=None):
+    """dualsensectl arguments for what the GUI saved for this pad: off, or a colour; None when nothing is saved."""
+    off = load_config().get("lightbars_off")
+    if mac and isinstance(off, list) and mac.lower() in off:
+        return ("lightbar", "off")
+    lb = saved_colour(mac)
+    return ("lightbar", *[str(int(v)) for v in lb]) if lb else None
+
+
+PLAYER_PATTERNS = {0x00: 0, 0x04: 1, 0x0A: 2, 0x15: 3, 0x1B: 4, 0x1F: 5}    # lit LEDs (bit 0 = LED 1) -> dualsensectl number
+
+
+def saved_player_leds(mac=None):
+    """Player LED pattern (0-7) chosen in the GUI for this pad, or None."""
+    boxes = load_config().get("player_leds")
+    v = boxes.get((mac or "").lower()) if isinstance(boxes, dict) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 7 else None
+
+
+def kernel_player_leds(mac, sysfs="/sys/class/hidraw"):
+    """Player LED pattern hid-playstation gave this pad at connect, or None. Its LED nodes keep that value: what is written
+    through hidraw (dualsensectl) does not change them."""
+    for p in sorted(glob.glob(sysfs + "/hidraw*/device")):
+        try:
+            if f"HID_UNIQ={mac}".lower() not in open(p + "/uevent").read().lower().splitlines():
+                continue
+            mask = 0
+            for n in range(1, 6):
+                with open(glob.glob(f"{p}/leds/*:player-{n}/brightness")[0]) as f:
+                    mask |= (int(f.read()) > 0) << (n - 1)
+        except (OSError, ValueError, IndexError):
+            continue
+        return PLAYER_PATTERNS.get(mask)
+    return None
+
+
+def player_leds(mac=None):
+    """The pattern this pad should show: the GUI's choice, else the kernel's, else player 1."""
+    for v in (saved_player_leds(mac), kernel_player_leds(mac) if mac else None):
+        if v is not None:
+            return v
+    return 1
+
+
+def apply_player_leds(a, mac=None):
+    """At connect: only a choice made in the GUI, the kernel has already set its own pattern."""
+    v = saved_player_leds(mac)
+    if v is not None:
+        ctl("player-leds", str(v), "instant", run=a.run, mac=mac)
+
+
 def apply_saved_colour(a, mac=None):
     """Give a pad that just connected (Bluetooth or cable) its saved colour instead of the blue it starts with.
     Sent at once (retried while the pad is not ready to take output yet) and once more shortly after, in case the
     driver or the pad sets its own colour a moment later."""
-    lb = saved_colour(mac)
-    if not lb:
+    args = lightbar_args(mac)
+    if not args:
         return
-    args = ("lightbar", *[str(int(v)) for v in lb])
     for _ in range(5):
         if ctl(*args, run=a.run, mac=mac) == 0:
             break
@@ -757,12 +820,8 @@ class Uevents:
 def restore(a, mac=None):
     """Undo the idle dimming; returns the new value of `dimmed`."""
     print("activity: restoring lightbar and LEDs", flush=True)
-    lb = saved_colour(mac)                             # colour chosen in the GUI (per pad), else the pad's default
-    if lb:
-        ctl("lightbar", *[str(int(v)) for v in lb], run=a.run, mac=mac)
-    else:
-        ctl("lightbar", "on", run=a.run, mac=mac)
-    ctl("player-leds", "1", "instant", run=a.run, mac=mac)
+    ctl(*(lightbar_args(mac) or ("lightbar", "on")), run=a.run, mac=mac)     # as chosen in the GUI, else the pad's default
+    ctl("player-leds", str(player_leds(mac)), "instant", run=a.run, mac=mac)
     return False
 
 
@@ -775,10 +834,11 @@ def session(a, dev, mac=None):
 
 
 def watch(a, dev, fd, mac=None):
-    prev, last, dimmed, muted, mic = None, time.monotonic(), False, False, MicStream()
+    prev, base, last, dimmed, muted, mic = None, None, time.monotonic(), False, False, MicStream()
     apply_saved_colour(a, mac)                           # first: it is the part you see
     apply_led_brightness(a, mac)
     apply_attenuation(a, mac)
+    apply_player_leds(a, mac)
     if a.mic_muted:
         mute_mic(a, mac=mac)
         muted = True
@@ -806,11 +866,14 @@ def watch(a, dev, fd, mac=None):
             if mic.frame(d, now):
                 print("microphone stream ended: re-sending the mute state", flush=True)
                 reassert_pad_mute(a, mac, muted)
-            if d[0] == 0x31 and len(d) == 78 and d[3] != 0xD4:
+            if d[0] == 0x31 and len(d) == 78 and d[1] & 0x0F == 1:          # a state report, not a mic frame
                 if mute_pressed(prev, d, BT_MUTE_BYTE):
                     muted = not muted
                     bt_mute_pressed(a, mac, muted)
-                if active(prev, d, a.dead):
+                used = active(base, d, a.dead)
+                if used or base is None:
+                    base = d
+                if used:
                     last = now
                     if dimmed:
                         dimmed = restore(a, mac)
@@ -822,7 +885,6 @@ def watch(a, dev, fd, mac=None):
             print(f"idle {idle:.0f}s: dimming", flush=True)
             ctl("lightbar", "off", run=a.run, mac=mac)
             ctl("player-leds", "0", "instant", run=a.run, mac=mac)
-            ctl("microphone", "off", run=a.run, mac=mac)
             dimmed = True
         if a.off_after and idle > a.off_after:
             print(f"idle {idle:.0f}s: power off", flush=True)
