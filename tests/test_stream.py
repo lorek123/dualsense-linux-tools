@@ -152,5 +152,40 @@ class LightImportTests(unittest.TestCase):
                            env={**os.environ, "PYTHONPATH": os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")})
         self.assertEqual(r.stdout.strip(), "False", r.stderr)
 
+
+class StopTests(unittest.TestCase):
+    def test_a_node_that_cannot_be_opened_is_none(self):
+        self.assertIsNone(S.open_pad(None))
+        self.assertIsNone(S.open_pad("/dev/does-not-exist"))
+
+    def test_sigterm_ends_an_idle_stream_through_its_cleanup(self):
+        """The supervisor and systemd send SIGTERM; a paused stream still holds one silent block."""
+        import signal
+        import subprocess
+        import ctypes.util
+        if not ctypes.util.find_library("opus"):
+            self.skipTest("libopus not installed")
+        code = """if True:
+            import sys, time, numpy as np
+            from dualsense_linux_tools import ds_stream as S
+            def reader(q, target, stop, nch=2):
+                while not stop.is_set():
+                    q.append(np.zeros((S.BLOCK, nch), dtype=np.int16)); S.WAKE.set(); time.sleep(0.02)
+                    if not stop.is_set() and len(q) < 3: print("fed", flush=True)
+            S.reader_pw = reader
+            sys.argv = ["ds-stream", "--no-usb"]
+            S.main()"""
+        with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                              env={**os.environ, "PYTHONPATH": os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")}) as p:
+            for _ in range(20):                              # running and consuming
+                p.stdout.readline()
+            p.send_signal(signal.SIGTERM)
+            try:
+                out, _ = p.communicate(timeout=5)
+            finally:
+                p.kill()
+        self.assertIn("stopped after", out)
+        self.assertEqual(p.returncode, 0)
+
 if __name__ == "__main__":
     unittest.main()

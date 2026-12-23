@@ -93,11 +93,12 @@ def main():
             d = os.read(fd, 1024)
             if d[0] != 0x31 or len(d) != 78:
                 continue
-            # Mic frames are identified by the Opus TOC byte 0xD4 at offset 3. Do NOT use byte 2:
+            # Mic frames have type 2 in the low nibble of byte 1 and the Opus TOC byte 0xD4 at offset 3 (alone not
+            # enough: in state reports that byte is the left stick's Y). Do NOT use byte 2:
             # in plain state reports it is a stick axis, and a value like 0x87 looks like a mic
             # counter. Decoding such a report as Opus yields a full-scale pop that also corrupts
             # the following frames.
-            if d[3] != 0xD4:
+            if d[1] & 0x0F != 2 or d[3] != 0xD4:
                 continue
             raw.append(bytes(d))
             ctr = d[2] & 7

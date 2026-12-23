@@ -130,8 +130,8 @@ then motion sensors and touch points; `[74..77]` CRC.
 **Microphone frame (type 2):** `[3]` = `0xD4` (the Opus TOC byte), **Opus packet = bytes 3..73 (exactly 71 bytes)**,
 `[74..77]` CRC. Mono, 48 kHz, 10 ms per frame, about 100 frames/s. Rules learned the hard way:
 
-* Identify mic frames by `d[3] == 0xD4` **only**. In state reports byte 3 is the left stick Y, so a stick at 0xD4
-  is a rare false positive (accepted, **not investigated further**).
+* Identify mic frames by the type nibble, `d[1] & 0x0F == 2`. `d[3] == 0xD4` alone is not enough: in state reports
+  byte 3 is the left stick Y, so a stick at 0xD4 looks like a mic frame.
 * Decode with `libopus` (48 kHz, 1 channel) on exactly 71 bytes; other lengths decode as garbage.
 * Do not use the low 3 bits of byte 2 as a sequence counter, do not "conceal" gaps, and do not require "many
   distinct bytes": each of these made the audio worse or dropped quiet frames.

@@ -9,7 +9,7 @@ AppIndicator extension) and raises notifications for connect/disconnect and low 
   python3 ds_gui.py --hidden   start in the tray (used by autostart)
   python3 ds_gui.py --shots DIR  render each page to DIR/<page>.png and exit (testing)
 """
-import json, os, subprocess, sys, threading, time
+import argparse, json, os, subprocess, sys, threading, time
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -427,13 +427,15 @@ class Window(Adw.ApplicationWindow):
         self.app.poll()
 
     def load_lightbar(self):
-        """Show the lightbar colour saved for the selected pad."""
+        """Show the lightbar and player LED choices saved for the selected pad."""
         lb = (self.conf.get("lightbars") or {}).get(self.app.sel or "") or self.conf.get("lightbar") or [0, 80, 255, 255]
         busy, self._busy = self._busy, True
         c = Gdk.RGBA()
         c.red, c.green, c.blue, c.alpha = lb[0] / 255, lb[1] / 255, lb[2] / 255, 1
         self.color.set_rgba(c)
         self.light_br.set_value(lb[3])
+        self.sw_light.set_active(self.app.sel not in (self.conf.get("lightbars_off") or []))
+        self.player.set_selected(DP.player_leds(self.app.sel) if self.app.sel else 0)
         self._busy = busy
 
     def on_close(self, *_):
@@ -512,8 +514,8 @@ class Window(Adw.ApplicationWindow):
         p.add(g)
 
         g2 = Adw.PreferencesGroup(title="Use it from apps",
-                                  description="Pick “DualSense <address>” (speaker + derived haptics) or "
-                                              "“DualSense <address> haptics 4ch” (channels 3/4 drive the "
+                                  description="Pick “DualSense &lt;address&gt;” (speaker + derived haptics) or "
+                                              "“DualSense &lt;address&gt; haptics 4ch” (channels 3/4 drive the "
                                               "haptic motors directly) as the output device.")
         sound = Gtk.Button(label="Open sound settings", valign=Gtk.Align.CENTER)
         sound.connect("clicked", self.open_sound_settings)
@@ -616,6 +618,7 @@ class Window(Adw.ApplicationWindow):
         r = Adw.ActionRow(title="Lightbar colour")
         r.add_suffix(self.color)
         g.add(r)
+        self.live_rows = [r]                               # act on a connected pad only: greyed out without one
         self.light_br = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 255, 5)
         self.light_br.set_value(255)
         self.light_br.set_size_request(220, -1)
@@ -624,12 +627,15 @@ class Window(Adw.ApplicationWindow):
         r = Adw.ActionRow(title="Lightbar brightness")
         r.add_suffix(self.light_br)
         g.add(r)
-        sw = Adw.SwitchRow(title="Lightbar on", active=True)
+        self.live_rows.append(r)
+        self.sw_light = sw = Adw.SwitchRow(title="Lightbar on", active=True)
         sw.connect("notify::active", self.on_lightbar_switch)
         g.add(sw)
         pl = Adw.ComboRow(title="Player LEDs", model=Gtk.StringList.new(["Off", "1", "2", "3", "4", "5", "6", "7"]))
-        pl.connect("notify::selected", lambda r, _: self.ctl("player-leds", str(r.get_selected()), "instant"))
+        self.player = pl
+        pl.connect("notify::selected", self.on_player_leds)
         g.add(pl)
+        self.live_rows += [sw, pl]
         ledb = Adw.ComboRow(title="Player and mute LED brightness", subtitle="Saved, and re-sent whenever the controller connects",
                             model=Gtk.StringList.new(["Bright", "Medium", "Dim"]))
         ledb.set_selected(self.conf.get("led_brightness", 0) if self.conf.get("led_brightness", 0) in (0, 1, 2) else 0)
@@ -647,8 +653,17 @@ class Window(Adw.ApplicationWindow):
         p.add(vib)
         self.trig = {}
         for side, title in (("left", "Left trigger (L2)"), ("right", "Right trigger (R2)")):
-            p.add(self.trigger_group(side, title))
+            self.live_rows.append(self.trigger_group(side, title))
+            p.add(self.live_rows[-1])
         return p
+
+    def on_player_leds(self, row, _):
+        if self._busy:
+            return
+        if self.app.sel:                                   # ds_power sends it at connect and after idle dimming
+            self.conf.setdefault("player_leds", {})[self.app.sel] = row.get_selected()
+            save_conf(self.conf)
+        self.ctl("player-leds", str(row.get_selected()), "instant")
 
     def on_led_brightness(self, row, _):
         if self._busy:
@@ -677,13 +692,24 @@ class Window(Adw.ApplicationWindow):
         self._lb_timer = None
         if self.app.sel:                                   # ds_power restores each pad's colour after idle dimming
             self.conf.setdefault("lightbars", {})[self.app.sel] = [r, g, b, br]
-            save_conf(self.conf)
+            self.save_light_off(False)                     # a new colour lights it again
+            busy, self._busy = self._busy, True
+            self.sw_light.set_active(True)
+            self._busy = busy
         self.ctl("lightbar", str(r), str(g), str(b), str(br))
         return False
+
+    def save_light_off(self, off):
+        """Remember per pad that the lightbar is switched off, and save the config."""
+        macs = [m for m in self.conf.get("lightbars_off") or [] if m != self.app.sel]
+        self.conf["lightbars_off"] = macs + [self.app.sel] if off else macs
+        save_conf(self.conf)
 
     def on_lightbar_switch(self, sw, _):
         if self._busy:
             return
+        if self.app.sel:
+            self.save_light_off(not sw.get_active())
         if sw.get_active():
             c = self.color.get_rgba()
             self.ctl("lightbar", str(int(c.red * 255)), str(int(c.green * 255)), str(int(c.blue * 255)),
@@ -827,6 +853,9 @@ class Window(Adw.ApplicationWindow):
             self.r_conn.set_subtitle("Bluetooth")
         else:
             self.r_conn.set_subtitle("Not connected - press the PS button")
+        for r in self.live_rows:
+            r.set_sensitive(st["connected"])
+        self.bar_batt.set_visible(st["battery"] is not None)
         if st["battery"] is None:
             self.r_batt.set_subtitle("–")
         else:
@@ -834,7 +863,7 @@ class Window(Adw.ApplicationWindow):
             self.bar_batt.set_value(st["battery"])
         v = self._fw_verdict.get(self.app.sel)
         self.r_fw.set_subtitle((fw or "–") + (f"\n{v}" if v else ""))
-        self.r_mute.set_subtitle("Muted (LED on)" if st["muted"] else "Not muted")
+        self.r_mute.set_subtitle("–" if not st["connected"] else "Muted (LED on)" if st["muted"] else "Not muted")
         text, _ = describe_hosts(st.get("hosts"), st.get("adapter"), self.conf.get("host_names"), st.get("slots"))
         self.r_hosts.set_subtitle(text if st["connected"] else "–")
         self.update_name_rows(st.get("slots"), st.get("adapter"))
@@ -964,9 +993,11 @@ def save_png(win, path):
 
 
 def main():
-    argv = sys.argv[1:]
-    shots = argv[argv.index("--shots") + 1] if "--shots" in argv else None
-    app = App(hidden="--hidden" in argv, shots=shots)
+    ap = argparse.ArgumentParser(description="settings app (tray)")
+    ap.add_argument("--hidden", action="store_true", help="start in the tray (used by autostart)")
+    ap.add_argument("--shots", metavar="DIR", help="render each page to DIR/<page>.png and exit (testing)")
+    a = ap.parse_args()
+    app = App(hidden=a.hidden, shots=a.shots)
     sys.exit(app.run([sys.argv[0]]))
 
 

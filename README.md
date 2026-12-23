@@ -86,6 +86,8 @@ Written by the app to `~/.config/dualsense-linux-tools/config.json` and read by 
 | `amp`, `haptics_gain`, `haptics_max`, `direct_max` | 0.9, 3.0, 25, 50 | audio level and haptics strength |
 | `haptics_cutoff` | 130 | Hz: haptics derived from the audio take only what is below this (the actuators are strongest at the low end) |
 | `lightbars` | unset | `{"AA:BB:...": [R, G, B, brightness]}` per pad (lower-case address), applied when the pad connects and restored after idle dimming; `lightbar` is the fallback for pads without an entry |
+| `lightbars_off` | unset | `["aa:bb:...", ...]`: pads whose lightbar is switched off in the app; kept off at connect and after idle dimming |
+| `player_leds` | unset | `{"aa:bb:...": N}` per pad, 0 = off, 1-7 = pattern, applied like the lightbar colour; without an entry the pad keeps the pattern the kernel gives it |
 | `host_names` | unset | `{"AA:BB:...": "PS5"}`: names for the hosts in the Status page's slots (this PC is always "this PC"); also set from the app: open the "Bluetooth hosts" row |
 
 ## Prior art (checked 2026-12)
