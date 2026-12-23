@@ -1138,5 +1138,61 @@ class ConfigSaveTest(unittest.TestCase):
         self.assertEqual(self.read()["amp"], 0.6)
 
 
+class PreferUsbTest(unittest.TestCase):
+    """A cable goes into a pad that is still on Bluetooth: only that pad's link may be dropped."""
+    OTHER = "aa:bb:cc:44:55:66"
+
+    def run_it(self, times=1, addr=MAC, bt=(MAC, OTHER), run=True, works=False, step=0.0):
+        """Call prefer_usb `times` times, `step` s apart; returns (addresses disconnected, number of re-probes)."""
+        import types
+        m = unittest.mock
+        pads, dropped, probes, now = {a: "/dev/x" for a in bt}, [], [], [100.0]
+
+        class Detached:
+            def __init__(self, d):
+                probes.append(d)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def pad_addr(self):
+                return addr
+
+        def command(cmd, **k):
+            self.assertEqual(cmd[:2], ["bluetoothctl", "disconnect"])
+            dropped.append(cmd[2])
+            pads.pop(cmd[2].lower(), None)
+        with m.patch.object(DP, "usb_devices", return_value=["/sys/d1"]), m.patch.object(DP, "usb_key", return_value=(1, 2)), \
+                m.patch.object(DP, "usb_hidraw_of", return_value="/dev/y" if works else None), \
+                m.patch.object(DP, "bt_pads", side_effect=lambda: dict(pads)), m.patch.object(DP, "HidDetached", Detached), \
+                m.patch.object(DP.subprocess, "run", side_effect=command), m.patch.object(DP.time, "sleep"), \
+                m.patch.object(DP.time, "monotonic", side_effect=lambda: now[0]), \
+                m.patch.dict(DP._usb_ids, clear=True), m.patch.dict(DP._usb_try, clear=True):
+            for _ in range(times):
+                DP.prefer_usb(types.SimpleNamespace(prefer_usb=True, run=run))
+                now[0] += step
+            self.ids = dict(DP._usb_ids)
+        return dropped, len(probes)
+
+    def test_only_the_pad_on_the_cable_is_disconnected(self):
+        self.assertEqual(self.run_it(), ([MAC.upper()], 1))
+        self.assertEqual(self.ids, {(1, 2): MAC})
+
+    def test_an_unreadable_address_is_guessed_only_when_there_is_one_pad(self):
+        self.assertEqual(self.run_it(addr=None), ([], 1))
+        self.assertEqual(self.run_it(addr=None, bt=(MAC,)), ([MAC.upper()], 1))
+
+    def test_nothing_happens_in_a_dry_run_or_when_the_cable_already_works(self):
+        self.assertEqual(self.run_it(run=False), ([], 0))
+        self.assertEqual(self.run_it(works=True), ([], 0))
+
+    def test_retries_back_off_and_end(self):
+        self.assertEqual(self.run_it(times=5, addr=None, step=1.0)[1], 1)
+        self.assertEqual(self.run_it(times=20, addr=None, step=61.0)[1], 6)
+
+
 if __name__ == "__main__":
     unittest.main()
