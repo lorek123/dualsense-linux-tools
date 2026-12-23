@@ -535,6 +535,17 @@ class MissingDualsensectlTest(unittest.TestCase):
             DP.watch = orig
         self.assertEqual(len(os.listdir("/proc/self/fd")), before)
 
+    def test_a_node_without_its_acl_yet_is_retried_soon_and_not_for_ever(self):
+        m = unittest.mock
+        with m.patch.object(DP.os, "open", side_effect=[PermissionError(), PermissionError(), 7]) as op:
+            self.assertEqual(DP.open_when_ready("/dev/x", step=0.01), 7)
+        self.assertEqual(op.call_count, 3)
+        with m.patch.object(DP.os, "open", side_effect=PermissionError()), self.assertRaises(PermissionError):
+            DP.open_when_ready("/dev/x", wait=0.05, step=0.01)
+        with m.patch.object(DP.os, "open", side_effect=FileNotFoundError()) as op, self.assertRaises(FileNotFoundError):
+            DP.open_when_ready("/dev/x")                       # the pad is gone: nothing to wait for
+        self.assertEqual(op.call_count, 1)
+
     def test_run_session_reports_an_unopenable_node_in_one_line(self):
         import contextlib
         import io

@@ -846,8 +846,21 @@ def restore(a, mac=None):
     return False
 
 
+def open_when_ready(dev, wait=3.0, step=0.2):
+    """Open a pad's node for reading. udev sets its ACL a moment after the pad connects; until then it is EACCES, and
+    trying again soon is what brings the saved colour without a visible delay."""
+    end = time.monotonic() + wait
+    while True:
+        try:
+            return os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+        time.sleep(step)
+
+
 def session(a, dev, mac=None):
-    fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+    fd = open_when_ready(dev)
     try:
         watch(a, dev, fd, mac)
     finally:
