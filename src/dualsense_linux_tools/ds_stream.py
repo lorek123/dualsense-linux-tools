@@ -416,6 +416,21 @@ def reader_pw(q, target, stop, nch=2):
             return
 
 
+def end_proc(p):
+    """Stop a child and reap it."""
+    if p.stdin:
+        try:
+            p.stdin.close()
+        except OSError:                                          # it died first, with data still buffered
+            pass
+    p.terminate()
+    try:
+        p.wait(2)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+
+
 def read_pw_once(q, target, stop, nch):
     cmd = ["pw-cat", "--record", "--raw", "--format", "s16", "--rate", "48000", "--channels", str(nch),
            "--latency", "20ms", "-P", "stream.capture.sink=true"] + (["--target", target] if target else []) + ["-"]
@@ -433,7 +448,8 @@ def read_pw_once(q, target, stop, nch):
                 if nch == 2:
                     WAKE.set()
     finally:
-        p.terminate()
+        end_proc(p)
+        p.stdout.close()
         if nch == 2:                       # only the main stereo reader ends the run
             stop.set()
 
@@ -591,9 +607,11 @@ def main():
                     if usb_mode:
                         usb_pcm_full(pad_card(mac))
                         usb_audio_node(pad_card(mac))                # switches the card to Pro Audio now, not at the first sound
+                        if fd is not None:
+                            os.close(fd)                             # the Bluetooth node; send() reopens it after the cable
+                            fd = None
                     if not usb_mode and usb_proc:
-                        usb_proc.stdin.close()
-                        usb_proc.terminate()
+                        end_proc(usb_proc)
                         usb_proc = None
                 link = "usb" if usb_present(mac) else pad_hidraw()      # pad (re)appeared: it forgets its volume at power-off
                 if link and link != last_link:
@@ -655,6 +673,7 @@ def main():
                         usb_proc.stdin.write(pcm)
                         usb_proc.stdin.flush()
                     except (BrokenPipeError, OSError):
+                        end_proc(usb_proc)
                         usb_proc = None
                 pending, pend_d = blk, blk_d
                 n_sent += 1
@@ -701,8 +720,7 @@ def main():
                 stat[0], stat[1], last_stat = 0, 0.0, time.monotonic()
     finally:
         if usb_proc is not None:
-            usb_proc.stdin.close()
-            usb_proc.terminate()
+            end_proc(usb_proc)
         if fd is not None:
             for _ in range(4):
                 send(silent_op, silent_hap)

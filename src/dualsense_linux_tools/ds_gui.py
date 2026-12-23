@@ -9,7 +9,7 @@ AppIndicator extension) and raises notifications for connect/disconnect and low 
   python3 ds_gui.py --hidden   start in the tray (used by autostart)
   python3 ds_gui.py --shots DIR  render each page to DIR/<page>.png and exit (testing)
 """
-import argparse, json, os, subprocess, sys, threading, time
+import argparse, copy, json, os, subprocess, sys, threading, time
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -36,25 +36,62 @@ EFFECTS = [
 
 
 # ------------------------------------------------------------------ helpers
-def load_conf():
-    c = dict(DEFAULTS)
+_conf_base = {}                                            # the settings as last loaded or saved: what differs was changed here
+
+
+def read_conf_file():
+    """The config file's settings; {} when there is none, ValueError when it is not a JSON object."""
     try:
-        c.update(json.load(open(CONF)))
-    except (OSError, ValueError):
-        pass
+        with open(CONF) as f:
+            c = json.load(f)
+    except OSError:
+        return {}
+    if not isinstance(c, dict):
+        raise ValueError("not a JSON object")
     return c
 
 
-def save_conf(c):
-    os.makedirs(CONF_DIR, exist_ok=True)
-    try:                                                   # pad_names is edited by hand: never overwrite it from a stale copy
-        c = {**c, "pad_names": json.load(open(CONF)).get("pad_names")}
-    except (OSError, ValueError):
+def load_conf():
+    global _conf_base
+    c = copy.deepcopy(DEFAULTS)
+    try:
+        c.update(read_conf_file())
+    except ValueError:
         pass
-    if c.get("pad_names") is None:
-        c.pop("pad_names", None)
-    with open(CONF, "w") as f:
-        json.dump(c, f, indent=1)
+    _conf_base = copy.deepcopy(c)
+    return c
+
+
+def merge_changes(disk, base, new):
+    """`disk` with only what changed from `base` to `new` applied, per pad for the settings kept per pad."""
+    out = dict(disk)
+    for k in base.keys() | new.keys():
+        if k not in new:
+            out.pop(k, None)
+        elif k in base and new[k] == base[k]:
+            continue
+        elif isinstance(new[k], dict):
+            out[k] = merge_changes(*(x.get(k) if isinstance(x.get(k), dict) else {} for x in (out, base)), new[k])
+        else:
+            out[k] = new[k]
+    return out
+
+
+def save_conf(c):
+    """Write the settings changed in the app; the file may have been edited by hand since it was loaded. Written to a
+    temporary file first, so a service reading it at that moment never sees half a file."""
+    global _conf_base
+    os.makedirs(CONF_DIR, exist_ok=True)
+    path = os.path.realpath(CONF)                          # keep a symlink (dotfiles) a symlink
+    try:
+        out = merge_changes(read_conf_file(), _conf_base, c)
+    except ValueError:                                     # a typo in a hand edit: keep that file, save what the app knows
+        os.replace(path, path + ".bad")
+        out = c
+    with open(path + ".tmp", "w") as f:
+        json.dump(out, f, indent=1)
+    os.replace(path + ".tmp", path)
+    _conf_base = copy.deepcopy(c)
 
 
 def run_bg(*cmd, then=None):
